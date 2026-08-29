@@ -2,8 +2,9 @@
 
 **Goal:** two people, one PC, one sofa, two controllers.
 
-**Status:** planned, nothing built. Phase 0 is a spike that can kill the whole idea in an hour,
-which is exactly why it comes first.
+**Status:** two-window co-op is BUILT and unit-tested (playtest still owed). Same-screen was
+ruled out here on a measurement that turned out to be wrong — re-measured 2026-08-29, it is
+feasible. See "Same-screen spike" below.
 
 ---
 
@@ -17,26 +18,74 @@ which is exactly why it comes first.
 Neither does same-screen local play. SSMP's README states *"Playing on the same local network
 works out of the box"*, which is the opening this plan walks through.
 
-## Why true split-screen is not the plan
+## Why true split-screen is not the plan — **CORRECTED 2026-08-29, the measurement was wrong**
 
-Measured, not assumed — via `tools/ApiInspector`:
+> 🔴 **The number below was never HeroController-specific, and the conclusion drawn from it
+> does not hold.** Re-measured on 2026-08-29 — see "Same-screen spike" below. Kept in place
+> rather than deleted, because the *shape* of the mistake is the useful part.
+
+What this section originally said:
 
 ```
 HeroController.instance call sites : 1487
-HeroController._instance           : static field
 ```
 
-Silksong is built around exactly one hero: one `HeroController`, one `PlayerData`, one camera
-rig, one save. A second `HeroController` cannot exist — 1,487 call sites would follow whichever
-instance won the singleton race.
+`tools/ApiInspector`'s `xref` matches on **member name** and does not print the declaring type.
+`instance` is the property name of *every* singleton in the game — `GameManager`, `UIManager`,
+and dozens more. Re-running the identical query returns 1,947 references / 1,487 `CALL` lines
+across all of them. None of it was attributable to `HeroController`.
 
-That is why SSMP renders remote players as **puppets**: sprite and animator driven by network
-data, with only the local player being a real `HeroController`. True split-screen would mean
-giving a puppet real physics, combat, dash, wall-cling, hook, pogo and silk arts — reimplementing
-Hornet's controller — plus two cameras and viewport work. Months, and it fights the engine the
-whole way.
+The number that actually decides the question is how often `HeroController` reads the singleton
+**inside its own code**, and that is measurable without ambiguity because `_instance` is a field:
 
-**So: don't build a second player. Run a second game.**
+```
+HeroController's own IL                          : 24,008 instructions
+  calls to HeroController.instance                :  0
+  reads/writes of HeroController._instance        : 19  — ALL singleton plumbing:
+      get_SilentInstance 10 · Awake 5 · OnDestroy 2 · get_UnsafeInstance 1 · SceneInit 1
+```
+
+Zero in movement, combat, physics or state machines. **`HeroController` drives itself through
+`this`.** The 1,487 external call sites are outsiders asking *where is the hero* — they resolve
+to player 1, which is exactly what is wanted.
+
+Two-window co-op remains the SHIPPED route and the safe one. Same-screen is no longer ruled out.
+
+## Same-screen spike — **RUN 2026-08-29. Verdict: feasible, three obstacles, all outside HeroController**
+
+Read-only, via `tools/ApiInspector` against build 1.0.30000. Constraint: ONE process, player 1
+stays the singleton, player 2 is the secondary character.
+
+**What makes it possible**
+
+1. **Self-reference: zero** (above). A clone runs its own dash, wall-cling, pogo and silk arts
+   with nothing reimplemented.
+2. **Input is per-instance.** `HeroController::UpdateMoveInput` reads
+   `this.inputHandler.inputActions.MoveVector` — instance field, instance field, instance field.
+   `inputHandler` is written by `SetupGameRefs` via `GetComponent`. Give the clone its own
+   `InputHandler`/`HeroActions` with `IncludeDevices` pinned to one pad and it has independent
+   input — and `ControllerLockModule` already performs exactly that binding.
+3. **Hornet is an Addressables prefab.** `GameManager::LoadHeroPrefab` does
+   `Addressables.LoadAssetAsync("Hero_Hornet")`. Spawning a second is `Instantiate`, not surgery.
+
+**The three obstacles**
+
+1. **`Awake` destroys the second `HeroController`.** It must be intercepted there. Re-read the
+   branch polarity before writing the patch — the first read of it was of a truncated excerpt.
+2. **`get_SilentInstance` lazily re-caches, and this is the trap.** When `_instance` is null it
+   calls `FindObjectOfType<HeroController>()`, **stores the result**, fires `OnHeroInstanceSet`
+   and `DontDestroyOnLoad`s it. `FindObjectOfType` returns an arbitrary match, so any patch that
+   nulls `_instance` even briefly can hand the singleton to the clone. A `lastUpdate` guard
+   limits the re-search to once per FixedUpdate cycle, which narrows the window — it does not
+   close it. **Swap `_instance` synchronously in a prefix + finalizer pair; never null it and
+   hope.** `OnHeroInstanceSet` has no subscribers outside `HeroController` itself (4 references,
+   all internal), so nothing else reacts to the swap.
+3. **Everything external follows player 1.** That is the requirement, not a defect — but it
+   defines what player 2 does *not* get: the camera, the save and `PlayerData`, the health/silk
+   UI, respawn, scene transitions, `GameManager.hero_ctrl`.
+
+**So player 2 is:** a real Hornet with real physics and combat, sharing player 1's camera and
+screen edge. Not an SSMP-style puppet. No health bar of its own, and it cannot walk off-screen.
 
 ---
 
