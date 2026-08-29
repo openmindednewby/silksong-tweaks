@@ -24,7 +24,7 @@ opening the panel never costs you a jump or an attack.
 
 ---
 
-## The four tweaks
+## The tweaks
 
 ### Return to death spot
 
@@ -84,6 +84,47 @@ that deals nothing but still knocks you back reads as a bug, not a mercy.
 
 **Masks or damage?** They solve different problems. If long boss fights wear you down, raise
 **masks**. If a single hit takes too much, lower **damage taken**.
+
+### Rosary multiplier
+
+Multiplies the rosaries you pick up off the ground — enemy drops and the caches lying around the
+world. Set it to `1` and nothing changes.
+
+Your own death cocoon is deliberately **not** multiplied. Being paid five times over for rosaries
+you had already earned is not what "more drops" means, so only the physical pickup counts.
+
+### Map pins
+
+Shows map pins — benches, fast travel, shops — without buying them from the cartographer.
+
+This does not reveal the map. The game checks room discovery *after* the pin-ownership gate this
+tweak forces, so a pin in a room you have never walked into still stays hidden.
+
+> ⚠️ **Not confirmed working.** It hooks cleanly and reports ACTIVE, and that is not the same
+> thing as pins appearing. If you turn it on and see no change, that is the known state, not
+> something you have configured wrong.
+
+### Controller lock
+
+Restricts this copy of the game to one input device.
+
+| Setting | Meaning |
+|---|---|
+| `-1` | keyboard only — every pad is muted |
+| `0` | every pad, exactly like vanilla — the default |
+| `1`, `2`, … | that pad and no other |
+
+On its own this is a niche setting for a machine with a pad plugged in that you would rather the
+game ignored. Its real purpose is **local co-op**: two copies of Silksong running from one install
+folder, each hearing a different device. Because both copies read the same config file, the mode
+is set per process through the `SILKSONG_JOYSTICK` environment variable, which wins over the
+setting above.
+
+👉 **[Local co-op — how to run it](LOCAL-COOP.md)**
+
+One asymmetry worth knowing: the keyboard cannot be filtered. Gamepad bindings read whichever
+device InControl hands them, but keyboard bindings read the keyboard directly and ignore the
+device entirely — so keyboard isolation is whichever window has focus, and nothing else.
 
 ---
 

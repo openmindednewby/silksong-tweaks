@@ -143,6 +143,15 @@ namespace SilksongTweaks
         public static readonly HookTarget InputManagerDevices =
             new HookTarget("InControl.InputManager", "Devices", HookKind.Field, "ControllerLock");
 
+        // The device the mute path points an action set at. It is never attached, so every
+        // gamepad action reads as unpressed. Load-bearing for keyboard-only mode
+        // specifically: an EMPTY IncludeDevices fails OPEN (FindActiveDevice returns
+        // InputManager.ActiveDevice when both lists are empty), so this is the only way to
+        // say "no pad" in InControl's own API. Verified a static FIELD, not a property, in
+        // build 1.0.30000.
+        public static readonly HookTarget InputDeviceNull =
+            new HookTarget("InControl.InputDevice", "Null", HookKind.Field, "ControllerLock");
+
         /// <summary>Every target, for the verification test.</summary>
         public static IReadOnlyList<HookTarget> All { get; } = new List<HookTarget>
         {
@@ -168,6 +177,7 @@ namespace SilksongTweaks
             PlayerActionSetUpdate,
             PlayerActionSetIncludeDevices,
             InputManagerDevices,
+            InputDeviceNull,
         };
     }
 }

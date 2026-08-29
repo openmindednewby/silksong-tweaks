@@ -27,13 +27,15 @@ namespace SilksongTweaks
 
     public sealed class IntRow : ISettingRow
     {
-        public IntRow(string label, string tooltip, ConfigEntry<int> entry, int min, int max)
+        public IntRow(string label, string tooltip, ConfigEntry<int> entry, int min, int max,
+            Func<int, string> describe = null)
         {
             Label = label;
             Tooltip = tooltip;
             Entry = entry;
             Min = min;
             Max = max;
+            Describe = describe;
         }
 
         public string Label { get; }
@@ -41,6 +43,13 @@ namespace SilksongTweaks
         public ConfigEntry<int> Entry { get; }
         public int Min { get; }
         public int Max { get; }
+
+        /// <summary>
+        /// Optional wording for the value readout. A bare number is right for "how many masks",
+        /// but a range where -1 and 0 mean two different KINDS of thing reads as a typo without
+        /// it — the slider is where the setting gets discovered, so it has to say what it means.
+        /// </summary>
+        public Func<int, string> Describe { get; }
     }
 
     public sealed class FloatRow : ISettingRow

@@ -260,7 +260,9 @@ namespace SilksongTweaks.Ui
             else if (row is IntRow intRow)
             {
                 var v = intRow.Entry.Value;
-                Widgets.IntSlider(_theme, intRow.Label, intRow.Tooltip, ref v, intRow.Min, intRow.Max);
+                var caption = intRow.Describe != null ? intRow.Describe(v) : null;
+                Widgets.IntSlider(_theme, intRow.Label, intRow.Tooltip, ref v,
+                    intRow.Min, intRow.Max, caption);
                 if (v != intRow.Entry.Value) intRow.Entry.Value = v;
             }
             else if (row is FloatRow floatRow)

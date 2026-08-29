@@ -89,15 +89,24 @@ readers of one pad: nothing is claiming it.
 **Not verified:** only one controller is connected to this machine, so "pad 2 drives instance 2
 and not instance 1" has not been observed. Confirming that needs two pads and a human.
 
-## Phase 1 — Controller Lock (~1 day)
+## Phase 1 — Controller Lock (~1 day) — **BUILT 2026-08-29. Playtest still owed.**
 
 The known snag: both instances read **all** connected gamepads, so each Hornet answers to both
 controllers.
 
 Scope: restrict one game instance to one joystick.
 
-- Config: `JoystickIndex` (0 = all, 1 = first pad, 2 = second pad), defaulting to 0 so installing
-  it changes nothing for existing users
+- Config: `JoystickIndex` (**-1 = keyboard only**, 0 = all, 1 = first pad, 2 = second pad),
+  defaulting to 0 so installing it changes nothing for existing users
+- **-1 had to be added as a MODE, not left as an unoccupied index.** The plan below says
+  `FindActiveDevice` only considers `IncludeDevices` once that list is non-empty — the corollary
+  went unnoticed: an **empty** list makes it return `InputManager.ActiveDevice`, every pad. So
+  "lock to a pad that is not plugged in" fails OPEN and hands that instance everything. Silence
+  has to be stated outright, by filling the list with `InputDevice.Null`, a device that is never
+  attached.
+- The environment override `SILKSONG_JOYSTICK` wins over the config file, which is what lets two
+  instances disagree while sharing one install folder. An unrecognised value is **ignored, not
+  clamped**, because clamping `11` to `4` would produce exactly the fail-open case above.
 - **Not legacy Unity input.** Silksong does not read gamepads through `UnityEngine.Input`, so
   `KeyCode.Joystick1Button0` and `"Joystick1Axis1"` have nothing to filter. It uses **InControl**,
   compiled into `Assembly-CSharp` (namespace `InControl`; `SharpDX.DirectInput.dll` beside it is
@@ -124,15 +133,23 @@ inside its own process. It therefore stays **MIT**, like the rest of this repo. 
 the moment we link SSMP, LGPL obligations attach.
 
 **Definition of done:** two instances, two controllers, each Hornet responds only to its own pad,
-and both players can move at the same time without input bleed.
+and both players can move at the same time without input bleed. ⚠️ **Not met yet** — the code is
+written and the mode resolution is unit-tested, but no two-pad session has been observed. The
+solo-testable substitute is keyboard + one pad, and that has not been played either.
 
 ## Phase 2 — Launcher polish (optional, ~1 day)
 
 Only worth doing if Phase 1 lands and the experience is actually fun.
 
-- A script that clones the game folder, applies the right `JoystickIndex` to each copy, and
-  launches both windows positioned side by side
-- Document the whole flow in `docs/LOCAL-COOP.md` for users
+- ~~A script that clones the game folder~~ — **done without the clone.** `packaging/local-coop.sh`
+  launches both windows from ONE install folder: the per-process `SILKSONG_JOYSTICK` removes the
+  reason to copy 7.7 GB. It lifts the `single-instance` guard, restores `boot.config` through a
+  trap, blanks the SSMP auth key between launches, and in `--keyboard` mode hands focus back to
+  window 1.
+- ~~Document the whole flow in `docs/LOCAL-COOP.md` for users~~ — **written**, including its
+  untested parts.
+- Still open: positioning the two windows side by side, and `RunInBackground` (shipped) proving
+  sufficient for a window that has lost focus.
 
 ## Phase 3 — Upstream local support to SSMP (days–weeks)
 
@@ -181,8 +198,16 @@ another maintainer, so it must never be on the critical path for having local co
    avoiding the matchmaking service entirely. Untested — blocked behind question 5.
 4. **Is two-window co-op actually fun?** Worth an honest answer after Phase 1 before investing in
    Phase 2 or 3.
-5. **How do we give instance 2 a different SSMP `AuthKey`?** The blocker from Phase 0 (b). The
-   cheapest candidate is a launcher step that swaps the key in `modsettings.json` between the two
-   launches; the robust one is upstreaming a per-instance config path into SSMP. Untested.
-6. **Does one pad really drive only one Hornet?** Phase 1's definition of done. Needs two
-   controllers and a human; this machine has one pad.
+5. **How do we give instance 2 a different SSMP `AuthKey`?** The blocker from Phase 0 (b).
+   **Implemented, still untested.** `local-coop.sh` blanks `AuthKey` in `modsettings.json`
+   between the two launches and lets SSMP mint its own — it validates on startup and regenerates
+   when the stored key is invalid, so no key is ever hand-crafted. Whether that survives a real
+   two-window session has not been observed, and it is the first thing to suspect if player 2
+   kicks player 1. The robust fix remains a per-instance config path upstream in SSMP.
+6. **Does one pad really drive only one Hornet?** Phase 1's definition of done. **Still open** —
+   needs two controllers and a human; this machine has one pad. The configuration that *is*
+   testable solo is keyboard + pad (`--keyboard`), and it is the one to run first.
+7. **Does the game pause itself when its window loses focus?** `Application.runInBackground` is
+   forced on, which covers Unity pausing an unfocused window — but a game that pauses itself on
+   `OnApplicationFocus` would need a different hook. Unknown until window 2 is watched while
+   window 1 has focus.

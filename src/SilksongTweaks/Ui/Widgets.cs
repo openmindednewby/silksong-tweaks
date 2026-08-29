@@ -20,12 +20,13 @@ namespace SilksongTweaks.Ui
         }
 
         public static void IntSlider(
-            Theme theme, string label, string tooltip, ref int value, int min, int max)
+            Theme theme, string label, string tooltip, ref int value, int min, int max,
+            string caption = null)
         {
             GUILayout.BeginHorizontal(GUILayout.Height(RowHeight));
             GUILayout.Label(new GUIContent(label, tooltip), theme.RowLabel, GUILayout.Width(LabelWidth));
             value = Mathf.RoundToInt(GUILayout.HorizontalSlider(value, min, max));
-            GUILayout.Label(value.ToString(), theme.Value, GUILayout.Width(ValueWidth));
+            GUILayout.Label(caption ?? value.ToString(), theme.Value, GUILayout.Width(ValueWidth));
             GUILayout.EndHorizontal();
         }
 

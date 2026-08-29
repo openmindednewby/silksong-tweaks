@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using BepInEx.Configuration;
 using HarmonyLib;
 using InControl;
+using SilksongTweaks.Rules;
 
 namespace SilksongTweaks.Modules
 {
@@ -28,17 +29,30 @@ namespace SilksongTweaks.Modules
     ///
     /// The patch is placed on the PlayerActionSet base method, which no subclass overrides, so a
     /// single hook covers every action set the game creates — gameplay, menus and pre-menu alike.
+    ///
+    /// KEYBOARD-ONLY (-1) IS A SEPARATE MODE, NOT AN INDEX WITH NO PAD BEHIND IT. Setting the
+    /// index to a pad that is not plugged in does NOT silence this instance: DeviceAt returns
+    /// null, we Release, IncludeDevices ends up empty, and FindActiveDevice returns
+    /// InputManager.ActiveDevice — every pad. That fallback is deliberate for "your pad got
+    /// unplugged mid-fight", where deadening the controls would read as the game freezing. It is
+    /// exactly wrong for "I am playing this instance on the keyboard", which is a statement about
+    /// the instance rather than about what happens to be attached. So -1 routes to Mute instead,
+    /// which fills IncludeDevices with the never-attached Null device — the only way to express
+    /// "no pad" in an API whose empty list means "all pads".
     /// </summary>
     public sealed class ControllerLockModule : ModuleBase
     {
         /// <summary>Do not filter at all: the vanilla behaviour, and the default.</summary>
-        private const int AllJoysticks = 0;
+        private const int AllJoysticks = ControllerRules.AllDevices;
+
+        /// <summary>Mute every pad and leave this instance on the keyboard.</summary>
+        private const int KeyboardOnly = ControllerRules.KeyboardOnly;
 
         /// <summary>Per-process override, so two instances can share one install folder.</summary>
-        private const string JoystickEnvVar = "SILKSONG_JOYSTICK";
+        private const string JoystickEnvVar = ControllerRules.EnvironmentVariable;
 
         /// <summary>Matches InControl's practical device count; two is all local co-op needs.</summary>
-        private const int MaxJoystickIndex = 4;
+        private const int MaxJoystickIndex = ControllerRules.MaxIndex;
 
         private static ControllerLockModule _instance;
 
@@ -64,13 +78,16 @@ namespace SilksongTweaks.Modules
             // already running the mod single-player.
             _joystickIndex = config.Bind(Id, "JoystickIndex", AllJoysticks,
                 new ConfigDescription(
+                    "-1 = keyboard only: every controller is muted for this instance, which is " +
+                    "how one half of a keyboard-plus-pad local co-op pair is set up. " +
                     "0 = off: every controller drives this instance, exactly as vanilla. " +
                     "1 = only the first controller, 2 = only the second. " +
                     "The keyboard is never filtered, whatever this is set to.",
-                    new AcceptableValueRange<int>(AllJoysticks, MaxJoystickIndex)));
+                    new AcceptableValueRange<int>(KeyboardOnly, MaxJoystickIndex)));
 
-            AddRow(new IntRow("Joystick", "0 = all controllers. 1 = first pad, 2 = second pad.",
-                _joystickIndex, AllJoysticks, MaxJoystickIndex));
+            AddRow(new IntRow("Joystick",
+                "-1 = keyboard only. 0 = all controllers. 1 = first pad, 2 = second pad.",
+                _joystickIndex, KeyboardOnly, MaxJoystickIndex, ControllerRules.Describe));
         }
 
         /// <summary>
@@ -85,23 +102,9 @@ namespace SilksongTweaks.Modules
         /// Config remains the default so single-player users are unaffected and the panel still
         /// works normally when nothing sets the variable.
         /// </summary>
-        private int EffectiveIndex
-        {
-            get
-            {
-                var raw = System.Environment.GetEnvironmentVariable(JoystickEnvVar);
-
-                if (!string.IsNullOrEmpty(raw)
-                    && int.TryParse(raw, out var parsed)
-                    && parsed >= AllJoysticks
-                    && parsed <= MaxJoystickIndex)
-                {
-                    return parsed;
-                }
-
-                return _joystickIndex != null ? _joystickIndex.Value : AllJoysticks;
-            }
-        }
+        private int EffectiveIndex => ControllerRules.Resolve(
+            System.Environment.GetEnvironmentVariable(JoystickEnvVar),
+            _joystickIndex != null ? _joystickIndex.Value : AllJoysticks);
 
         protected override TweakStatus Apply(Harmony harmony)
         {
@@ -120,7 +123,42 @@ namespace SilksongTweaks.Modules
             harmony.Patch(update, prefix: new HarmonyMethod(
                 typeof(ControllerLockModule), nameof(UpdatePrefix)));
 
+            LogResolvedMode();
             return TweakStatus.Active;
+        }
+
+        /// <summary>
+        /// States, once at startup, which mode this PROCESS resolved to.
+        ///
+        /// Two instances share one config file and differ only by an environment variable, so
+        /// "did the launcher's override actually take?" is otherwise unanswerable from outside
+        /// the game — and a rejected override is silent by design, because it falls back to the
+        /// config rather than failing. Each line names its own process id, so a co-op session
+        /// that went wrong shows two lines with two different modes, or the bug.
+        /// </summary>
+        private void LogResolvedMode()
+        {
+            var raw = System.Environment.GetEnvironmentVariable(JoystickEnvVar);
+            var mode = ControllerRules.Describe(EffectiveIndex);
+            var pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+
+            if (string.IsNullOrEmpty(raw))
+            {
+                Log.LogInfo($"[{Id}] pid {pid}: {mode} (from config; {JoystickEnvVar} not set)");
+                return;
+            }
+
+            int ignored;
+            if (ControllerRules.TryParseOverride(raw, out ignored))
+            {
+                Log.LogInfo($"[{Id}] pid {pid}: {mode} (from {JoystickEnvVar}={raw})");
+                return;
+            }
+
+            Log.LogWarning(
+                $"[{Id}] pid {pid}: {JoystickEnvVar}='{raw}' is not a value I understand and was " +
+                $"IGNORED. Falling back to the config file: {mode}. Valid values are -1 or " +
+                $"'keyboard' (keyboard only), 0 (all pads), or 1-{MaxJoystickIndex} (one pad).");
         }
 
         /// <summary>
@@ -173,6 +211,16 @@ namespace SilksongTweaks.Modules
             }
 
             var index = self.IsOn ? self.EffectiveIndex : AllJoysticks;
+
+            if (index == KeyboardOnly)
+            {
+                // The one mode that must NOT fall through to unfiltered input when no pad is
+                // found. See the class comment: an empty IncludeDevices means "all pads", so
+                // silence has to be stated outright rather than arrived at by omission.
+                if (Mute(__instance)) self.MarkFired();
+                return;
+            }
+
             if (index == AllJoysticks)
             {
                 Release(__instance);
@@ -211,18 +259,23 @@ namespace SilksongTweaks.Modules
         /// <summary>
         /// Points the action set at InControl's Null device, which is never attached, so
         /// FindActiveDevice resolves nothing and every gamepad action reads as unpressed.
-        /// Deliberately does not MarkFired: this is not the tweak doing its job.
+        ///
+        /// Returns true only when this call actually CHANGED the list. It runs every frame from
+        /// two callers, and only one of them — keyboard-only mode — is the tweak doing its job
+        /// and worth reporting; the panel's own input block is housekeeping. Reporting on change
+        /// rather than on call is what keeps "last fired" meaning something.
         /// </summary>
-        private static void Mute(PlayerActionSet set)
+        private static bool Mute(PlayerActionSet set)
         {
             var include = set.IncludeDevices;
-            if (include == null) return;
+            if (include == null) return false;
 
-            if (include.Count == 1 && ReferenceEquals(include[0], InputDevice.Null)) return;
+            if (include.Count == 1 && ReferenceEquals(include[0], InputDevice.Null)) return false;
 
             include.Clear();
             include.Add(InputDevice.Null);
             Restricted.Add(set);
+            return true;
         }
 
         private static void Restrict(PlayerActionSet set, InputDevice device)

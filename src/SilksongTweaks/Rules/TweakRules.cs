@@ -125,4 +125,97 @@ namespace SilksongTweaks.Rules
             return total > int.MaxValue ? int.MaxValue : (int)total;
         }
     }
+
+    /// <summary>
+    /// Which input devices one game INSTANCE is allowed to hear.
+    ///
+    /// Local co-op runs Silksong twice out of one install folder, so this has to be decided per
+    /// PROCESS rather than per config file — hence the environment variable. The parsing lives
+    /// here, free of Unity and BepInEx, because "the launcher set the variable and the game
+    /// ignored it" is a silent failure, and a silent failure deserves a test.
+    ///
+    /// MEASURED, from the IL of InControl.PlayerActionSet.FindActiveDevice in Silksong
+    /// 1.0.30000: when IncludeDevices and ExcludeDevices are BOTH empty the method returns
+    /// InputManager.ActiveDevice — every pad. An EMPTY list therefore fails OPEN, which means
+    /// "hear no pad at all" cannot be expressed by leaving the list empty, and an out-of-range
+    /// joystick index quietly reverts to hearing everything. Keyboard-only has to be its own
+    /// mode, filling the list with a device that is never attached.
+    /// </summary>
+    public static class ControllerRules
+    {
+        /// <summary>Mute every pad. The keyboard is untouched — it cannot be filtered at all.</summary>
+        public const int KeyboardOnly = -1;
+
+        /// <summary>Vanilla: every attached pad drives this instance. The default.</summary>
+        public const int AllDevices = 0;
+
+        public const int MinIndex = KeyboardOnly;
+
+        /// <summary>InControl's practical device count; local co-op only ever needs two.</summary>
+        public const int MaxIndex = 4;
+
+        /// <summary>The variable the launcher sets, one value per process.</summary>
+        public const string EnvironmentVariable = "SILKSONG_JOYSTICK";
+
+        /// <summary>
+        /// The mode this process should run in: the environment variable when it holds something
+        /// we understand, otherwise the configured value.
+        ///
+        /// An UNRECOGNISED variable is ignored rather than clamped. Clamping would turn a typo
+        /// such as 11 into "lock to pad 4" — a pad that is almost certainly not plugged in, which
+        /// the runtime then treats as "no pad" and falls back to every pad. Doing something
+        /// plausible but wrong, silently, is the exact failure this module exists to prevent.
+        /// </summary>
+        public static int Resolve(string environmentValue, int configuredIndex)
+        {
+            if (TryParseOverride(environmentValue, out var overridden)) return overridden;
+
+            if (configuredIndex < MinIndex) return MinIndex;
+            return configuredIndex > MaxIndex ? MaxIndex : configuredIndex;
+        }
+
+        /// <summary>
+        /// True when the value names a mode, with the index written to <paramref name="index"/>.
+        ///
+        /// Words are accepted alongside the numbers because a launcher line reading
+        /// SILKSONG_JOYSTICK=keyboard explains itself to whoever reads the script next, and -1
+        /// does not.
+        /// </summary>
+        public static bool TryParseOverride(string environmentValue, out int index)
+        {
+            index = AllDevices;
+            if (string.IsNullOrEmpty(environmentValue)) return false;
+
+            var trimmed = environmentValue.Trim();
+
+            if (trimmed.Equals("keyboard", System.StringComparison.OrdinalIgnoreCase)
+                || trimmed.Equals("none", System.StringComparison.OrdinalIgnoreCase))
+            {
+                index = KeyboardOnly;
+                return true;
+            }
+
+            int parsed;
+            if (!int.TryParse(trimmed, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out parsed))
+            {
+                return false;
+            }
+
+            if (parsed < MinIndex || parsed > MaxIndex) return false;
+
+            index = parsed;
+            return true;
+        }
+
+        public static bool IsKeyboardOnly(int index) => index == KeyboardOnly;
+
+        /// <summary>Human wording, for the panel readout and the startup log line.</summary>
+        public static string Describe(int index)
+        {
+            if (index == KeyboardOnly) return "keyboard only";
+            if (index == AllDevices) return "all pads";
+            return "pad " + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+    }
 }

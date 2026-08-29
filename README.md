@@ -76,8 +76,12 @@ dotnet build src/SilksongTweaks -c Release
 dotnet test  tests/SilksongTweaks.Tests
 ```
 
-👉 **[Local co-op plan](docs/LOCAL-COOP-PLAN.md)** — how two people could play on one PC, and
-why split-screen is not the route.
+👉 **[Local co-op — how to run it](docs/LOCAL-COOP.md)** — two windows, one install folder,
+one keyboard and one pad. Built and unit-tested; the parts that need a second human are marked
+untested in that doc.
+
+👉 **[Local co-op plan](docs/LOCAL-COOP-PLAN.md)** — how the feature was worked out, and why
+split-screen is not the route.
 
 👉 **[Full development guide](docs/DEVELOPMENT.md)** — the ApiInspector tool, the release
 process, and every trap worth knowing (why it can't build in CI, why hooking compiler-generated

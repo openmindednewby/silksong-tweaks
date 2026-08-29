@@ -26,6 +26,8 @@ namespace SilksongTweaks
         private ConfigEntry<KeyCode> _toggleKey;
         private ConfigEntry<KeyCode> _gamepadToggleButton;
         private ConfigEntry<bool> _freezeWhileOpen;
+        private ConfigEntry<bool> _runInBackground;
+        private bool _forcedRunInBackground;
         private bool _uiBroken;
         private bool _wasVisible;
         private bool _panelModeApplied;
@@ -52,6 +54,17 @@ namespace SilksongTweaks
                 _freezeWhileOpen = Config.Bind("General", "FreezeGameWhileOpen", true,
                     "Pause the game while the panel is open, so navigating it does not also " +
                     "move Hornet. Turn off if it conflicts with anything.");
+
+                // Local co-op is two windows side by side, and only one of them can have focus.
+                // Unity STOPS CALLING Update on an unfocused window by default, so without this
+                // player 2's game freezes the instant player 1 clicks their own window — which
+                // reads as a crash rather than as a setting. See ApplyRunInBackground.
+                _runInBackground = Config.Bind("General", "RunInBackground", true,
+                    "Keep simulating while this window is not focused. Required for local co-op: " +
+                    "without it the unfocused instance freezes. Turn off to restore Unity's " +
+                    "default behaviour of pausing an unfocused window.");
+
+                ApplyRunInBackground();
 
                 _registry = new ModuleRegistry(Log);
                 _registry.Add(new ReturnToDeathModule());
@@ -145,6 +158,51 @@ namespace SilksongTweaks
 
             ApplyFreeze();
             ApplyPanelMode();
+            ApplyRunInBackground();
+        }
+
+        /// <summary>
+        /// Keeps Unity simulating while this window is unfocused, which is what lets two
+        /// instances run side by side at all.
+        ///
+        /// Re-asserted every frame rather than set once in Awake, for the same reason the cursor
+        /// is: the game owns this flag too, and a value set at startup is not a value that stays.
+        /// The check is one static read, so the cost of being sure is nil.
+        ///
+        /// Switching the toggle off puts the flag BACK, but only if we were the ones who moved
+        /// it. A build whose player settings already ran in background should keep doing so when
+        /// this tweak is turned off — turning a tweak off must undo our change, not impose the
+        /// opposite one.
+        ///
+        /// KNOWN LIMIT, and the first thing to check if co-op still stalls: this governs only
+        /// whether Unity keeps calling Update. A game that pauses itself on lost focus in its own
+        /// code would still pause, and that needs a different hook entirely. The log line below
+        /// is what tells the two apart.
+        /// </summary>
+        private void ApplyRunInBackground()
+        {
+            if (_runInBackground == null) return;
+
+            if (!_runInBackground.Value)
+            {
+                if (!_forcedRunInBackground) return;
+
+                _forcedRunInBackground = false;
+                Application.runInBackground = false;
+                Log.LogInfo("runInBackground handed back to the game (RunInBackground off).");
+                return;
+            }
+
+            if (Application.runInBackground) return;
+
+            if (!_forcedRunInBackground)
+            {
+                Log.LogInfo("runInBackground was off; forcing it on so an unfocused window " +
+                            "keeps simulating. Local co-op needs this.");
+            }
+
+            _forcedRunInBackground = true;
+            Application.runInBackground = true;
         }
 
         /// <summary>
