@@ -218,4 +218,194 @@ namespace SilksongTweaks.Rules
             return "pad " + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
     }
+
+    /// <summary>
+    /// Same-screen co-op: where player 2 spawns, and how far they may stray.
+    ///
+    /// THE LEASH IS DERIVED FROM THE CAMERA, NOT CONFIGURED AS A DISTANCE. Silksong's gameplay
+    /// camera never changes its zoom — measured: the only five writers of orthographicSize are a
+    /// render-to-texture rig, aspect-ratio letterboxing, a PlayMaker cutscene action, a reflection
+    /// probe and a water effect, none of them gameplay. So the view is a fixed size in world
+    /// units, and "how far can player 2 go" has an exact answer: to the edge of it. A hardcoded
+    /// distance would be wrong on every aspect ratio but the one it was tuned on.
+    ///
+    /// Zooming the camera out to frame both players was the alternative, and it was rejected
+    /// rather than deferred: every room is authored assuming one screenful, so pulling back shows
+    /// the unpainted void past the room's edge — a content problem, unfixable in code.
+    /// </summary>
+    public static class CoopRules
+    {
+        /// <summary>Fraction of the half-view kept as a margin, so player 2 never straddles the edge.</summary>
+        public const float MinMargin = 0f;
+
+        public const float MaxMargin = 0.45f;
+
+        /// <summary>Roughly one Hornet-width in from the edge at 16:9.</summary>
+        public const float DefaultMargin = 0.15f;
+
+        /// <summary>
+        /// Never let the usable box collapse to nothing, whatever the margin and aspect say.
+        /// A zero-width leash would pin player 2 exactly on player 1 and read as "player 2 is
+        /// stuck inside me", which looks like a spawn bug rather than a boundary.
+        /// </summary>
+        public const float MinLeashLimit = 1f;
+
+        /// <summary>
+        /// Player 2 appears beside player 1, not on top of them: two Hornets at the same point
+        /// look like one Hornet, and the first question a co-op spawn has to answer is "did it
+        /// work". Positive X so the offset is visible without moving the camera.
+        /// </summary>
+        public const float SpawnOffsetX = 1.5f;
+
+        /// <summary>The pad player 2 gets unless told otherwise: the first one attached.</summary>
+        public const int Player2PadDefault = 1;
+
+        /// <summary>No controller is available for player 2. Not an index - an outcome.</summary>
+        public const int NoPad = 0;
+
+        /// <summary>
+        /// True when a binding of this kind belongs to PLAYER 2's action set.
+        ///
+        /// Only device bindings do, and the reason is the whole reason this rule exists rather
+        /// than being assumed. InControl resolves ONE device per action set per frame and hands
+        /// it to every binding, so restricting a set to a single pad is enough to separate two
+        /// GAMEPADS. It is NOT enough to separate a gamepad from the keyboard: a KeyBindingSource
+        /// ignores the device it is handed and reads the keyboard directly.
+        ///
+        /// Left alone, player 2's cloned action set therefore still answers to WASD - which is
+        /// indistinguishable from the defect this exists to fix: one keypress, two Hornets. The
+        /// keyboard cannot be filtered, so those bindings have to be REMOVED instead.
+        /// </summary>
+        public static bool BelongsToPlayer2(CoopBindingKind kind) => kind == CoopBindingKind.Device;
+
+        /// <summary>
+        /// The actions player 2 is not worth having without, spelled exactly as HeroActions
+        /// spells them.
+        ///
+        /// This list is what turns a BINDING COUNT into an answer. "16 controller bindings kept"
+        /// proves player 2 kept something; it cannot tell a player 2 who can run and dash from
+        /// one who kept sixteen menu bindings and cannot move, and those two are identical in a
+        /// log and opposite on the sofa. Movement and dash are named here because they are the
+        /// controls whose sharing started this: one keypress, two Hornets.
+        ///
+        /// Attack is included even though sharing it was acceptable - "fine to share" is not the
+        /// same as "fine to lose".
+        ///
+        /// The names are checked against the shipped assembly by HookTargets, not trusted. On
+        /// their own they are seven strings nobody verifies, and a single typo would quietly make
+        /// every action non-essential: the warning below would never fire and the check would
+        /// pass forever having tested nothing.
+        /// </summary>
+        public static readonly string[] EssentialActions =
+        {
+            "Left", "Right", "Up", "Down", "Jump", "Dash", "Attack",
+        };
+
+        /// <summary>
+        /// True when losing this action leaves player 2 unable to PLAY, as opposed to merely
+        /// unable to open a menu.
+        /// </summary>
+        public static bool IsEssentialAction(string actionName)
+        {
+            if (string.IsNullOrEmpty(actionName)) return false;
+
+            foreach (var essential in EssentialActions)
+            {
+                if (essential == actionName) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Which attached pad drives player 2, or <see cref="NoPad"/> when the chosen one is not
+        /// plugged in.
+        ///
+        /// FAILS CLOSED, and deliberately the opposite way round to <see cref="ControllerRules"/>.
+        /// There, a missing pad falls back to every pad, because deadening the controls mid-fight
+        /// reads to a player as the game freezing. Here that same fallback would hand player 2
+        /// the SHARED input - which is precisely the defect being fixed, and would look like the
+        /// feature quietly not working while reporting success. A player 2 who cannot move is a
+        /// visible, explicable state; a player 2 who mirrors player 1 is the bug wearing the
+        /// fix's clothes.
+        /// </summary>
+        public static int ResolvePlayer2Pad(int configured, int attachedPadCount)
+        {
+            if (configured < 1) return NoPad;
+            return configured > attachedPadCount ? NoPad : configured;
+        }
+
+        /// <summary>
+        /// Half the visible width in world units. Unity's orthographicSize is the half-HEIGHT,
+        /// so width follows from the aspect ratio — which is why an ultrawide monitor gets a
+        /// longer leash for free rather than needing a different setting.
+        /// </summary>
+        public static float VisibleHalfWidth(float orthographicSize, float aspect)
+        {
+            if (orthographicSize <= 0f || aspect <= 0f) return 0f;
+            return orthographicSize * aspect;
+        }
+
+        /// <summary>
+        /// The half-extent player 2 may reach on one axis, pulled in by the margin and floored
+        /// so it can never become degenerate.
+        /// </summary>
+        public static float LeashLimit(float halfExtent, float marginFraction)
+        {
+            var margin = Clamp(marginFraction, MinMargin, MaxMargin);
+            var limit = halfExtent * (1f - margin);
+            return limit < MinLeashLimit ? MinLeashLimit : limit;
+        }
+
+        /// <summary>
+        /// Player 2's offset from player 1 on one axis, clamped to the leash.
+        ///
+        /// Returns the offset rather than a position so the caller stays responsible for the
+        /// coordinate space, and so this can be tested without a Transform.
+        /// </summary>
+        public static float ClampOffset(float offset, float limit)
+        {
+            if (limit <= 0f) return 0f;
+            if (offset > limit) return limit;
+            if (offset < -limit) return -limit;
+            return offset;
+        }
+
+        /// <summary>True when the clamp would actually move player 2 — i.e. they hit the wall.</summary>
+        public static bool IsOutside(float offset, float limit)
+        {
+            if (limit <= 0f) return false;
+            return offset > limit || offset < -limit;
+        }
+
+        private static float Clamp(float value, float min, float max)
+        {
+            if (value < min) return min;
+            return value > max ? max : value;
+        }
+    }
+
+
+    /// <summary>
+    /// Where a binding reads its state from, as far as splitting two players is concerned.
+    ///
+    /// Mirrors InControl's BindingSource subclasses without naming them, so the decision in
+    /// <see cref="CoopRules.BelongsToPlayer2"/> stays testable in a plain xUnit process with no
+    /// Unity and no game assembly loaded.
+    /// </summary>
+    public enum CoopBindingKind
+    {
+        /// <summary>Reads the device the action set resolved. Separable per player.</summary>
+        Device,
+
+        /// <summary>Reads the keyboard directly, ignoring the device. NOT separable.</summary>
+        Keyboard,
+
+        /// <summary>Reads the mouse directly, ignoring the device. NOT separable.</summary>
+        Mouse,
+
+        /// <summary>Anything else. Treated as inseparable, because unknown is not safe.</summary>
+        Unknown,
+    }
+
 }

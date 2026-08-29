@@ -152,32 +152,196 @@ namespace SilksongTweaks
         public static readonly HookTarget InputDeviceNull =
             new HookTarget("InControl.InputDevice", "Null", HookKind.Field, "ControllerLock");
 
+        // --- Same-screen co-op ---------------------------------------------------------------
+        // NOTHING BELOW IS PATCHED. These three are listed because the co-op module depends on
+        // their BEHAVIOUR - a dependency that is invisible in the module's own code, since it
+        // installs no hook at all, and which the verification test can still check for existence.
+        //
+        // Read out of the game's IL rather than assumed (build 1.0.30000):
+        //
+        //   Awake       if (_instance == null) { _instance = this; OnHeroInstanceSet?.Invoke(..);
+        //                                        DontDestroyOnLoad(this); HeroUtility.Reset(); }
+        //               else if (this != _instance) { Destroy(gameObject); return; }
+        //               ... full initialisation ...
+        //
+        //   OnDestroy   if (_instance == this) _instance = null;
+        //
+        // The first is player 2's way in: null _instance for one synchronous Instantiate and the
+        // clone claims the singleton and runs its full initialisation instead of destroying
+        // itself. The second is what makes REMOVING player 2 safe - the clone cannot null the
+        // singleton once the field has been handed back to player 1.
+        //
+        // MEASURED, so the risk is bounded: in HeroController's own 24,008 IL instructions there
+        // are ZERO calls to HeroController.instance and 19 touches of _instance, all singleton
+        // plumbing (get_SilentInstance 10, Awake 5, OnDestroy 2, get_UnsafeInstance 1,
+        // SceneInit 1). None in movement, combat or physics — a HeroController drives itself
+        // through `this`, so a second one runs its own dash, wall-cling and pogo unaided.
+        //
+        // THE TRAP: get_SilentInstance lazily re-caches. When _instance is null it calls
+        // FindObjectOfType<HeroController>(), STORES the result, fires OnHeroInstanceSet and
+        // DontDestroyOnLoads it. FindObjectOfType returns an arbitrary match, so a null window
+        // that outlives one call can hand the singleton to player 2 permanently. The adoption
+        // therefore closes the window inside one synchronous Instantiate call, in a finally.
+        public static readonly HookTarget HeroControllerAwake =
+            new HookTarget("HeroController", "Awake", HookKind.Method, "Coop");
+
+        public static readonly HookTarget HeroControllerInstanceField =
+            new HookTarget("HeroController", "_instance", HookKind.Field, "Coop");
+
+        public static readonly HookTarget HeroControllerOnDestroy =
+            new HookTarget("HeroController", "OnDestroy", HookKind.Method, "Coop");
+
+        // GIVING PLAYER 2 THEIR OWN INPUT. Also not patched, and also load-bearing.
+        //
+        // The reason "movement and dash drive both Hornets at once" is a one-field problem rather
+        // than an architectural one was MEASURED, not assumed. Every input path in HeroController
+        // reads the INSTANCE field `inputHandler` - 21 methods, including UpdateMoveInput, Update,
+        // FixedUpdate, IsPressingOnlyDown and LookForInput for movement; Dash, HeroDash,
+        // HeroDashPressed and CanWallScramble for the dash; DoAttack and CanAttackAction for the
+        // needle - and NOT ONE of them calls a singleton getter. UpdateMoveInput's entire body is
+        // `this.move_input = this.inputHandler.inputActions.MoveVector.Vector.x`.
+        //
+        // So player 2 mirrors player 1 for one reason: the clone copied the field, and both point
+        // at the same InputHandler. Point player 2's somewhere else and they drive themselves,
+        // with no Harmony patch and nothing to stop matching on a game update.
+        //
+        // The second handler is built with the SAME singleton adoption as the spawn, because
+        // InputHandler is a ManagerSingleton too (its Awake is literally
+        // `ManagerSingleton<InputHandler>.Awake(); OnAwake();`). It must be added to the handler's
+        // OWN GameObject, because OnAwake does GetComponent<GameManager>() and null-refs anywhere
+        // else.
+        public static readonly HookTarget HeroControllerInputHandlerField =
+            new HookTarget("HeroController", "inputHandler", HookKind.Field, "Coop");
+
+        public static readonly HookTarget InputHandlerInputActions =
+            new HookTarget("InputHandler", "inputActions", HookKind.Field, "Coop");
+
+        // The gates HeroController.LookForInput passes BEFORE it reads a single movement axis.
+        // Measured in IL, in order: IsInputBlocked(), GameState, isPaused, isGameplayScene,
+        // acceptingInput. The middle two live on GameManager and are shared -- if those were shut
+        // player 1 could not move either -- so only these three can single out player 2.
+        //
+        // They are per-hero state that GameManager opens during scene entry, for the ONE hero it
+        // knows about: SceneInit is only ever called on HeroController.instance. A clone is never
+        // told, which is how player 2 can hold a fully populated action set, report every binding
+        // healthy, and stand perfectly still.
+        public static readonly HookTarget HeroControllerIsInputBlocked =
+            new HookTarget("HeroController", "IsInputBlocked", HookKind.Method, "Coop");
+
+        public static readonly HookTarget HeroControllerIsGameplayScene =
+            new HookTarget("HeroController", "isGameplayScene", HookKind.Field, "Coop");
+
+        public static readonly HookTarget HeroControllerAcceptingInput =
+            new HookTarget("HeroController", "acceptingInput", HookKind.Field, "Coop");
+
+        // The only writer of acceptingInput that is safe to call on a hero the game is not
+        // managing. Measured in IL it is `if (!isHeroInPosition) return; if (cState.transitioning)
+        // return; if (cState.hazardRespawning) return; acceptingInput = true;` -- three guards and
+        // one write, all of them on the hero it is called on. SceneInit would also open the gate
+        // and is NOT usable here: it re-enters the whole scene, through the shared GameManager.
+        public static readonly HookTarget HeroControllerAcceptInput =
+            new HookTarget("HeroController", "AcceptInput", HookKind.Method, "Coop");
+
+        // Takes a binding OUT of the list an action reads each frame, which is how player 2's
+        // keyboard bindings are removed so one keypress stops driving two Hornets.
+        //
+        // The public RemoveBinding is NOT a milder version of this - it is the wrong method.
+        // Measured in IL: RemoveBinding sets BoundTo to null and stops, leaving the entry in
+        // regularBindings; HardRemoveBinding sets BoundTo to null AND calls
+        // regularBindings.RemoveAt. Only the second one strips anything. It is non-public, which
+        // is a reason to reach it by reflection, not a reason to call the one that does not work.
+        public static readonly HookTarget PlayerActionHardRemoveBinding =
+            new HookTarget("InControl.PlayerAction", "HardRemoveBinding", HookKind.Method, "Coop");
+
+        // Fills an action set with the game's real bindings. Player 2's set is EMPTY when it is
+        // built: measured in IL, InputHandler.OnAwake does `inputActions = new HeroActions()` and
+        // HeroActions' constructor only calls CreatePlayerAction -- not one AddDefaultBinding
+        // between them. Every binding arrives through here, via SetupNonMappableBindings and the
+        // keyboard mapping.
+        public static readonly HookTarget InputHandlerLoadSavedInputBindings =
+            new HookTarget("InputHandler", "LoadSavedInputBindings", HookKind.Method, "Coop");
+
+        // The gate on the method above: it returns immediately unless this is set, which normally
+        // happens in the Start() player 2's handler is deliberately never allowed to run.
+        public static readonly HookTarget InputHandlerHasSetup =
+            new HookTarget("InputHandler", "hasSetup", HookKind.Field, "Coop");
+
+        // A STATIC broadcast that LoadSavedInputBindings fires with whatever set it just built.
+        // Silenced across player 2's population so the whole game is not handed player 2's
+        // actions; see CoopModule.AttachOwnInput.
+        public static readonly HookTarget InputHandlerOnUpdateHeroActions =
+            new HookTarget("InputHandler", "OnUpdateHeroActions", HookKind.Field, "Coop");
+
         /// <summary>Every target, for the verification test.</summary>
-        public static IReadOnlyList<HookTarget> All { get; } = new List<HookTarget>
+        public static IReadOnlyList<HookTarget> All { get; } = BuildAll();
+
+        /// <summary>
+        /// The actions player 2 cannot play without, one target apiece, so the names in
+        /// <see cref="Rules.CoopRules.EssentialActions"/> are VERIFIED against the shipped
+        /// assembly rather than trusted.
+        ///
+        /// Built from that list rather than repeating it. A second copy of seven strings is
+        /// exactly the kind of duplicate that drifts and then passes: the test would confirm
+        /// the copy while the runtime read the original.
+        /// </summary>
+        private static HookTarget[] BuildEssentialActionTargets()
         {
-            HeroRespawned,
-            Die,
-            BeginSceneTransition,
-            SetHazardRespawn,
-            CocoonBroken,
-            CorpseMoneyPool,
-            CurrentMaxHealth,
-            GetInt,
-            MaxHealthField,
-            PlayerDataAddHealth,
-            PlayerDataTakeHealth,
-            PlayerDataMaxHealth,
-            TakeDamage,
-            GeoControlCollected,
-            CurrencyManagerAddGeo,
-            MapPinIsActive,
-            EnableUnlockedAreas,
-            HasAnyPin,
-            PinBenchField,
-            PlayerActionSetUpdate,
-            PlayerActionSetIncludeDevices,
-            InputManagerDevices,
-            InputDeviceNull,
-        };
+            var names = Rules.CoopRules.EssentialActions;
+            var targets = new HookTarget[names.Length];
+
+            for (var i = 0; i < names.Length; i++)
+            {
+                targets[i] = new HookTarget("HeroActions", names[i], HookKind.Field, "Coop");
+            }
+
+            return targets;
+        }
+
+        private static List<HookTarget> BuildAll()
+        {
+            var all = new List<HookTarget>
+            {
+                HeroRespawned,
+                Die,
+                BeginSceneTransition,
+                SetHazardRespawn,
+                CocoonBroken,
+                CorpseMoneyPool,
+                CurrentMaxHealth,
+                GetInt,
+                MaxHealthField,
+                PlayerDataAddHealth,
+                PlayerDataTakeHealth,
+                PlayerDataMaxHealth,
+                TakeDamage,
+                GeoControlCollected,
+                CurrencyManagerAddGeo,
+                MapPinIsActive,
+                EnableUnlockedAreas,
+                HasAnyPin,
+                PinBenchField,
+                PlayerActionSetUpdate,
+                PlayerActionSetIncludeDevices,
+                InputManagerDevices,
+                InputDeviceNull,
+                HeroControllerAwake,
+                HeroControllerInstanceField,
+                HeroControllerOnDestroy,
+                HeroControllerInputHandlerField,
+                InputHandlerInputActions,
+                HeroControllerIsInputBlocked,
+                HeroControllerIsGameplayScene,
+                HeroControllerAcceptingInput,
+                HeroControllerAcceptInput,
+                PlayerActionHardRemoveBinding,
+                InputHandlerLoadSavedInputBindings,
+                InputHandlerHasSetup,
+                InputHandlerOnUpdateHeroActions,
+            };
+
+            all.AddRange(BuildEssentialActionTargets());
+
+            return all;
+        }
     }
 }

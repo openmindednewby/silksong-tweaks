@@ -5,6 +5,17 @@
 - **Controller lock** — restrict one copy of the game to one input device: `-1` keyboard only,
   `0` every pad (the default, so nothing changes on upgrade), `1`/`2` a single pad. Set it per
   process with `SILKSONG_JOYSTICK` when two instances share one install folder.
+- **Same-screen co-op (experimental)** — a second Hornet in the *same* window, sharing player 1's
+  camera. Player 1 keeps the camera, the save and the HUD; player 2 is a second body on that
+  screen, leashed so they can never be left off-screen. Player 2 must be on a pad: InControl's
+  `KeyBindingSource` reads the keyboard regardless of the device it is handed, so a keyboard
+  cannot be split between two heroes — player 2's keyboard bindings are removed outright, and the
+  log names any essential action (movement, jump, dash, attack) left without a pad binding instead
+  of reporting a healthy-looking total. Spawning also opens player 2's input gates: nothing in the
+  game sets `acceptingInput` on a hero that is not `HeroController.instance`, which is why an
+  earlier build produced a player 2 with perfect bindings who would not move. Verified end to end
+  in [docs/SAME-SCREEN-COOP-TEST.md](docs/SAME-SCREEN-COOP-TEST.md); pad-driven movement itself is
+  still unconfirmed, because gamepad input cannot be synthesised.
 - **Local co-op** — `packaging/local-coop.sh --keyboard` launches two windows, player 1 on the
   keyboard and player 2 on a pad, and leaves window 1 focused. See
   [docs/LOCAL-COOP.md](docs/LOCAL-COOP.md), including what is still untested.

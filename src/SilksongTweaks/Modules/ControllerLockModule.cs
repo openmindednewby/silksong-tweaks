@@ -64,6 +64,34 @@ namespace SilksongTweaks.Modules
         /// </summary>
         private static readonly HashSet<PlayerActionSet> Restricted = new HashSet<PlayerActionSet>();
 
+        /// <summary>
+        /// Action sets that belong to same-screen co-op's player 2, which this module must not
+        /// touch.
+        ///
+        /// The two modules answer DIFFERENT questions through the same field. This one asks
+        /// "which pad drives THIS INSTANCE of the game"; co-op asks "which pad drives WHICH
+        /// HORNET inside one instance". Both express the answer as IncludeDevices, so without an
+        /// exemption they overwrite each other every single frame and player 2 flickers between
+        /// pads - a symptom that would look like a controller fault rather than two modules
+        /// disagreeing.
+        ///
+        /// Deliberately checked AFTER <see cref="SuppressGameInput"/>: while the panel is open
+        /// BOTH Hornets must go quiet, or navigating the settings makes player 2 attack.
+        /// </summary>
+        private static readonly HashSet<PlayerActionSet> CoopOwned = new HashSet<PlayerActionSet>();
+
+        /// <summary>Claim an action set for co-op, so this module stops filtering it.</summary>
+        public static void TakeCoopOwnership(PlayerActionSet set)
+        {
+            if (set != null) CoopOwned.Add(set);
+        }
+
+        /// <summary>Hand it back when player 2 goes away.</summary>
+        public static void ReleaseCoopOwnership(PlayerActionSet set)
+        {
+            if (set != null) CoopOwned.Remove(set);
+        }
+
         private ConfigEntry<int> _joystickIndex;
 
         public override string Id => "ControllerLock";
@@ -211,6 +239,9 @@ namespace SilksongTweaks.Modules
                 Mute(__instance);
                 return;
             }
+
+            // Co-op owns player 2's device list outright. See CoopOwned.
+            if (CoopOwned.Contains(__instance)) return;
 
             var index = self.IsOn ? self.EffectiveIndex : AllJoysticks;
 

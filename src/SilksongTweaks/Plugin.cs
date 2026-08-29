@@ -74,6 +74,7 @@ namespace SilksongTweaks
                 _registry.Add(new RosaryMultiplierModule());
                 _registry.Add(new MapPinsModule());
                 _registry.Add(new ControllerLockModule());
+                _registry.Add(new CoopModule());
 
                 _registry.ApplyAll(Config, new Harmony(PluginGuid));
                 _window = new TweakWindow(_registry) { HotkeyLabel = _toggleKey.Value.ToString() };

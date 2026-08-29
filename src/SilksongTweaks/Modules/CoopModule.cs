@@ -1,0 +1,803 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using BepInEx.Configuration;
+using HarmonyLib;
+using InControl;
+using SilksongTweaks.Rules;
+using UnityEngine;
+
+namespace SilksongTweaks.Modules
+{
+    /// <summary>
+    /// Same-screen local co-op: a second Hornet in the SAME window, sharing one camera.
+    ///
+    /// WHY THIS IS POSSIBLE AT ALL. The obvious objection is that HeroController is a singleton,
+    /// so a second one cannot work. That was measured rather than assumed, and it is false: in
+    /// HeroController's own 24,008 IL instructions there are ZERO calls to HeroController.instance
+    /// and 19 touches of the _instance field, every one of them singleton plumbing
+    /// (get_SilentInstance 10, Awake 5, OnDestroy 2, get_UnsafeInstance 1, SceneInit 1). Movement,
+    /// combat, dashing, wall-clinging and pogo all reach their own state through <c>this</c>. A
+    /// second HeroController therefore drives itself, and only the plumbing has to be negotiated.
+    ///
+    /// HOW PLAYER 2 SURVIVES ITS OWN Awake. Read out of the game's IL:
+    ///
+    ///     if (_instance == null) { _instance = this; OnHeroInstanceSet?.Invoke(_instance);
+    ///                              DontDestroyOnLoad(this); HeroUtility.Reset(); }
+    ///     else if (this != _instance) { Destroy(gameObject); return; }
+    ///     ... full initialisation: SetupGameRefs, SetupPools, ...
+    ///
+    /// The clone dies in the second branch, but only because _instance is occupied. Null the
+    /// field for the duration of one Instantiate and the clone takes the FIRST branch instead:
+    /// it claims the singleton, runs its complete initialisation, and we hand the field straight
+    /// back to player 1. No Harmony patch is involved, which is the whole point — there is no
+    /// prefix to silently stop matching when the game updates.
+    ///
+    /// WHY THE WINDOW IS CLOSED SYNCHRONOUSLY, IN A finally. get_SilentInstance lazily RE-CACHES:
+    /// when _instance is null it calls FindObjectOfType&lt;HeroController&gt;(), stores whatever
+    /// arbitrary hero it finds, fires OnHeroInstanceSet and DontDestroyOnLoads it. So a null
+    /// _instance that outlives our call by even one frame can hand the singleton to player 2
+    /// permanently. Object.Instantiate runs Awake synchronously before it returns, so the window
+    /// is exactly one call long, and the finally means an exception cannot leave it open.
+    ///
+    /// WHAT PLAYER 2 IS NOT. Roughly 1,487 call sites across the game read HeroController.instance,
+    /// and every one of them keeps following player 1 — which is the REQUIREMENT here ("player 1
+    /// is the main"), not a defect. Player 2 gets no camera of their own, no PlayerData, no health
+    /// UI and no respawn. They are a second body on player 1's screen.
+    ///
+    /// HOW PLAYER 2 STOPS MIRRORING PLAYER 1. A clone copies fields, so player 2's HeroController
+    /// inherited player 1's <c>inputHandler</c> reference and both read the same sticks — one
+    /// press, two Hornets. Every input path in HeroController goes through that INSTANCE field
+    /// (21 methods, measured: UpdateMoveInput, Update, FixedUpdate, IsPressingOnlyDown and
+    /// LookForInput for movement; Dash, HeroDash, HeroDashPressed and CanWallScramble for the
+    /// dash; DoAttack and CanAttackAction for the needle — and ZERO singleton getters among
+    /// them). So the separation is a field assignment, not a patch: build a second InputHandler
+    /// and hand it to player 2. That handler is created with the SAME adoption window as the
+    /// spawn, because InputHandler is a ManagerSingleton too.
+    ///
+    /// THE PART THAT IS NOT OBVIOUS. Giving that second handler a pad is NOT sufficient.
+    /// InControl resolves one device per action set and hands it to each binding, but a
+    /// KeyBindingSource ignores the device entirely and reads the keyboard directly — so player
+    /// 2 would still answer to WASD, which is the original defect exactly, now wearing the fix's
+    /// clothes. The keyboard cannot be filtered, so player 2's keyboard and mouse bindings are
+    /// REMOVED, and player 1's set is told to exclude player 2's pad. Two players, two devices,
+    /// one window.
+    /// </summary>
+    public sealed class CoopModule : ModuleBase
+    {
+        /// <summary>
+        /// Used only when the camera cannot be read. Silksong's gameplay camera is orthographic
+        /// and never re-zooms, so this stands in for a measurement, not for a preference.
+        /// </summary>
+        private const float FallbackHalfHeight = 8f;
+
+        private const float FallbackAspect = 16f / 9f;
+
+        private ConfigEntry<bool> _leash;
+        private ConfigEntry<float> _margin;
+        private ConfigEntry<int> _pad;
+
+        private FieldInfo _instanceField;
+        private FieldInfo _heroInputHandlerField;
+        private FieldInfo _inputActionsField;
+        private MethodInfo _setSingletonInstance;
+        private MethodInfo _hardRemoveBinding;
+        private MethodInfo _loadSavedBindings;
+        private FieldInfo _hasSetupField;
+        private FieldInfo _heroActionsBroadcast;
+        private FieldInfo _acceptingInputField;
+        private FieldInfo _isGameplaySceneField;
+        private MethodInfo _acceptInput;
+        private MethodInfo _isInputBlocked;
+
+        private GameObject _player2;
+        private Coroutine _leashLoop;
+
+        /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
+        private InputHandler _player2Input;
+
+        /// <summary>Player 1's action set, remembered only so the exclusion can be undone.</summary>
+        private PlayerActionSet _player1Actions;
+
+        /// <summary>The pad taken away from player 1 and given to player 2.</summary>
+        private InputDevice _player2Device;
+
+        public override string Id => "Coop";
+
+        public override string DisplayName => "Same-screen co-op (experimental)";
+
+        public override string Description =>
+            "Spawns a second Hornet in this window, sharing player 1's camera. Player 1 stays " +
+            "the real hero: the save, the health bar and the camera all follow them.";
+
+        protected override void BindSettings(ConfigFile config)
+        {
+            _leash = config.Bind(Id, "KeepPlayer2OnScreen", true,
+                "Stop player 2 walking off the edge of the shared camera.");
+
+            _margin = config.Bind(Id, "EdgeMargin", CoopRules.DefaultMargin,
+                "How far inside the screen edge player 2 is held, as a fraction of the view.");
+
+            AddRow(new ButtonRow("Player 2",
+                "Adds or removes the second Hornet. Nothing spawns until you press this.",
+                "Spawn / remove", TogglePlayer2));
+
+            AddRow(new BoolRow("Keep on screen",
+                "Player 2 cannot leave the shared camera. Off means they can walk out of view "
+                + "and you will not be able to see them.", _leash));
+
+            AddRow(new FloatRow("Edge margin",
+                "How far inside the screen edge player 2 is stopped. Higher keeps them further in.",
+                _margin, CoopRules.MinMargin, CoopRules.MaxMargin, "0.00"));
+
+            // There is no keyboard option here, and that is a finding rather than an omission.
+            // Player 2 on the keyboard is impossible in ONE window: InControl's keyboard bindings
+            // ignore the device they are handed, so both Hornets would read the same keys. Player
+            // 1 keeps the keyboard; player 2 needs a pad.
+            _pad = config.Bind(Id, "Player2Controller", CoopRules.Player2PadDefault,
+                new ConfigDescription(
+                    "Which controller drives player 2. 1 = the first pad attached, 2 = the "
+                    + "second. Player 2 never reads the keyboard - that stays player 1's - so "
+                    + "with no controller plugged in, player 2 spawns but cannot move.",
+                    new AcceptableValueRange<int>(1, ControllerRules.MaxIndex)));
+
+            AddRow(new IntRow("Player 2 pad",
+                "The controller player 2 answers to. Player 1 keeps the keyboard and every other "
+                + "pad. Takes effect the next time player 2 is spawned.",
+                _pad, 1, ControllerRules.MaxIndex, DescribePad));
+        }
+
+        /// <summary>
+        /// Nothing is patched. This only resolves the singleton field the adoption swaps, so a
+        /// game update that renames it greys the row out with a reason instead of spawning a
+        /// hero the game deletes on the next frame.
+        /// </summary>
+        protected override TweakStatus Apply(Harmony harmony)
+        {
+            var type = AccessTools.TypeByName(HookTargets.HeroControllerAwake.DeclaringType);
+            if (type == null)
+                return TweakStatus.Unavailable("HeroController not found");
+
+            _instanceField = AccessTools.DeclaredField(
+                type, HookTargets.HeroControllerInstanceField.Member);
+
+            if (_instanceField == null)
+                return TweakStatus.Unavailable("HeroController._instance not found");
+
+            if (AccessTools.DeclaredMethod(type, HookTargets.HeroControllerAwake.Member) == null)
+                return TweakStatus.Unavailable("HeroController.Awake not found");
+
+            _heroInputHandlerField = AccessTools.DeclaredField(
+                type, HookTargets.HeroControllerInputHandlerField.Member);
+
+            if (_heroInputHandlerField == null)
+                return TweakStatus.Unavailable("HeroController.inputHandler not found");
+
+            // The demand side. Giving player 2 their own input is only half the job -- the hero
+            // also has to be willing to READ it, and these four are how that is checked and,
+            // where it is safe to, corrected. See OpenInputGates.
+            _acceptingInputField = AccessTools.DeclaredField(
+                type, HookTargets.HeroControllerAcceptingInput.Member);
+
+            if (_acceptingInputField == null)
+                return TweakStatus.Unavailable("HeroController.acceptingInput not found");
+
+            _isGameplaySceneField = AccessTools.DeclaredField(
+                type, HookTargets.HeroControllerIsGameplayScene.Member);
+
+            if (_isGameplaySceneField == null)
+                return TweakStatus.Unavailable("HeroController.isGameplayScene not found");
+
+            _acceptInput = AccessTools.Method(type, HookTargets.HeroControllerAcceptInput.Member);
+
+            if (_acceptInput == null)
+                return TweakStatus.Unavailable("HeroController.AcceptInput not found");
+
+            _isInputBlocked = AccessTools.Method(
+                type, HookTargets.HeroControllerIsInputBlocked.Member);
+
+            if (_isInputBlocked == null)
+                return TweakStatus.Unavailable("HeroController.IsInputBlocked not found");
+
+            var handlerType = AccessTools.TypeByName(
+                HookTargets.InputHandlerInputActions.DeclaringType);
+
+            if (handlerType == null)
+                return TweakStatus.Unavailable("InputHandler not found");
+
+            _inputActionsField = AccessTools.DeclaredField(
+                handlerType, HookTargets.InputHandlerInputActions.Member);
+
+            if (_inputActionsField == null)
+                return TweakStatus.Unavailable("InputHandler.inputActions not found");
+
+            // Resolved here rather than through HookTargets because neither fits that model: one
+            // is a property SETTER (HookTarget expresses methods, getters and fields) and the
+            // other is on a CLOSED GENERIC type, which AccessTools.TypeByName cannot name. The
+            // point of HookTargets is a greyed-out row with a reason instead of a silent no-op,
+            // and these two produce exactly that below.
+            _setSingletonInstance = AccessTools.PropertySetter(
+                typeof(ManagerSingleton<InputHandler>), "UnsafeInstance");
+
+            if (_setSingletonInstance == null)
+                return TweakStatus.Unavailable("ManagerSingleton<InputHandler>.UnsafeInstance not settable");
+
+            _hardRemoveBinding = AccessTools.Method(
+                AccessTools.TypeByName(HookTargets.PlayerActionHardRemoveBinding.DeclaringType),
+                HookTargets.PlayerActionHardRemoveBinding.Member);
+
+            if (_hardRemoveBinding == null)
+                return TweakStatus.Unavailable("PlayerAction.HardRemoveBinding not found");
+
+            // Reflection rather than a direct call for all three, including the one that LOOKS
+            // public. The API dump reports accessor presence, not accessibility -- a distinction
+            // this module has already been caught by once, on UnsafeInstance.
+            _loadSavedBindings = AccessTools.Method(
+                handlerType, HookTargets.InputHandlerLoadSavedInputBindings.Member);
+
+            if (_loadSavedBindings == null)
+                return TweakStatus.Unavailable("InputHandler.LoadSavedInputBindings not found");
+
+            _hasSetupField = AccessTools.DeclaredField(
+                handlerType, HookTargets.InputHandlerHasSetup.Member);
+
+            if (_hasSetupField == null)
+                return TweakStatus.Unavailable("InputHandler.hasSetup not found");
+
+            _heroActionsBroadcast = AccessTools.DeclaredField(
+                handlerType, HookTargets.InputHandlerOnUpdateHeroActions.Member);
+
+            if (_heroActionsBroadcast == null)
+                return TweakStatus.Unavailable("InputHandler.OnUpdateHeroActions not found");
+
+            return TweakStatus.Active;
+        }
+
+        private void TogglePlayer2()
+        {
+            if (_player2 != null)
+            {
+                Despawn();
+                return;
+            }
+
+            Spawn();
+        }
+
+        private void Spawn()
+        {
+            if (!IsOn)
+            {
+                Log.LogWarning("[Coop] switched off, or hooks unavailable, so nothing spawned.");
+                return;
+            }
+
+            var player1 = HeroController.instance;
+            if (player1 == null)
+            {
+                Log.LogWarning("[Coop] no hero in the scene yet. Load a save first.");
+                return;
+            }
+
+            var previous = _instanceField.GetValue(null);
+
+            try
+            {
+                // The window opens and closes inside this try. Instantiate runs the clone's Awake
+                // synchronously, so nothing else observes a null singleton.
+                _instanceField.SetValue(null, null);
+                _player2 = Object.Instantiate(player1.gameObject);
+            }
+            finally
+            {
+                _instanceField.SetValue(null, previous);
+            }
+
+            if (_player2 == null)
+            {
+                Log.LogError("[Coop] Instantiate returned nothing; player 2 was not created.");
+                return;
+            }
+
+            _player2.name = "Hornet (player 2)";
+            _player2.transform.position =
+                player1.transform.position + new Vector3(CoopRules.SpawnOffsetX, 0f, 0f);
+
+            AttachOwnInput();
+
+            // After the input is attached, before the leash, so the log reads in the order the
+            // failures actually happen: supply of input, then willingness to read it, then camera.
+            Plugin.Instance.Run(OpenInputGates());
+
+            _leashLoop = Plugin.Instance.Run(LeashLoop());
+            MarkFired();
+            Log.LogInfo("[Coop] player 2 spawned; player 1 keeps the camera and the save.");
+        }
+
+        /// <summary>
+        /// Opens the input gates the game opens for the hero it knows about, and NAMES any it
+        /// could not.
+        ///
+        /// This is the half that was missing. AttachOwnInput fixes the SUPPLY of input, and it
+        /// reported 31 healthy pad bindings and no dead essential action while player 2 stood
+        /// still -- because every gate below is downstream of it. A binding count cannot see them:
+        /// it measures whether input arrives, and these decide whether the hero reads it.
+        ///
+        /// Nothing in Awake or Start ever sets acceptingInput TRUE. Measured in IL, its only
+        /// writers are AcceptInput, UnPauseInput and SceneInit, and SceneInit is called by
+        /// GameManager on HeroController.instance alone -- which player 2 deliberately is not.
+        /// </summary>
+        private IEnumerator OpenInputGates()
+        {
+            // One frame, and it has to be after Start rather than after Awake. Start is what calls
+            // SendHeroInPosition, which sets isHeroInPosition -- and AcceptInput returns without
+            // doing anything at all unless that is already true. Run this a frame earlier and it
+            // silently no-ops, which in a log is indistinguishable from having worked.
+            yield return null;
+
+            var hero2 = _player2 != null ? _player2.GetComponent<HeroController>() : null;
+            if (hero2 == null) yield break;
+
+            var shut = new List<string>();
+
+            if (!(bool)_acceptingInputField.GetValue(hero2))
+            {
+                _acceptInput.Invoke(hero2, null);
+
+                // Re-read rather than assume. AcceptInput has three guard clauses and returns
+                // silently through every one of them, so "I called it" is not evidence that it
+                // did anything -- and a mod that reports its own intent instead of the result is
+                // the exact defect this one keeps catching in the game.
+                if (!(bool)_acceptingInputField.GetValue(hero2)) shut.Add("acceptingInput");
+            }
+
+            // Reported, not corrected. isGameplayScene is set by Start from gm.IsGameplayScene(),
+            // so a false here means the scene genuinely is not gameplay and forcing it would set
+            // player 2 loose in a menu. IsInputBlocked is true while the cheat console is open or
+            // something holds a blocker -- both legitimate, both temporary, neither ours to clear.
+            if (!(bool)_isGameplaySceneField.GetValue(hero2)) shut.Add("isGameplayScene");
+            if ((bool)_isInputBlocked.Invoke(hero2, null)) shut.Add("IsInputBlocked");
+
+            if (shut.Count == 0)
+            {
+                Log.LogInfo("[Coop] player 2's input gates are open; they can move.");
+                yield break;
+            }
+
+            Log.LogWarning(
+                $"[Coop] player 2 CANNOT MOVE: {string.Join(", ", shut)} still shut. Their "
+                + "bindings are fine - this is the hero refusing to read input, not the pad "
+                + "failing to deliver it. Player 1 is unaffected.");
+        }
+
+        private void Despawn()
+        {
+            // Safe because HeroController.OnDestroy nulls _instance only when _instance == this,
+            // and the singleton was handed back to player 1 the moment the clone was created.
+            if (_leashLoop != null)
+            {
+                Plugin.Instance.StopCoroutine(_leashLoop);
+                _leashLoop = null;
+            }
+
+            DetachOwnInput();
+
+            Object.Destroy(_player2);
+            _player2 = null;
+            Log.LogInfo("[Coop] player 2 removed.");
+        }
+
+        /// <summary>
+        /// Gives player 2 an input pipeline of their own. This is the difference between a second
+        /// Hornet and a mirror of the first.
+        ///
+        /// Everything here is undone by <see cref="DetachOwnInput"/>, and it is written to be
+        /// SURVIVABLE rather than atomic: each step that can fail leaves player 2 spawned and
+        /// says so in the log. A second body that shares player 1's controls is a worse outcome
+        /// than a spawn that refuses, but it is a far better one than an exception halfway
+        /// through leaving a half-built handler attached to a live hero.
+        /// </summary>
+        private void AttachOwnInput()
+        {
+            var hero2 = _player2.GetComponent<HeroController>();
+            if (hero2 == null)
+            {
+                Log.LogError("[Coop] the clone has no HeroController; input stays shared.");
+                return;
+            }
+
+            var shared = InputHandler.Instance;
+            if (shared == null)
+            {
+                Log.LogWarning("[Coop] no InputHandler in the scene; input stays shared.");
+                return;
+            }
+
+            // NOT a reason to give up and leave player 2 on player 1's handler. Returning here
+            // would make this method fail OPEN on top of a rule that fails closed: player 2 would
+            // quietly go back to mirroring player 1 while the log claimed to have warned about it,
+            // which is this mod's own worst defect class -- green, and doing nothing. A missing
+            // pad changes only which DEVICE player 2 reads, never whether they get their own
+            // handler.
+            var pad = ResolvePad();
+
+            // The same window as the spawn, for the same reason and with the same finally.
+            // InputHandler.Awake is `ManagerSingleton<InputHandler>.Awake(); OnAwake();`, so a
+            // second handler destroys itself unless the singleton looks unclaimed. It goes on the
+            // SHARED handler's own GameObject because OnAwake calls GetComponent<GameManager>()
+            // and would null-ref on any other object.
+            var previous = InputHandler.UnsafeInstance;
+
+            try
+            {
+                SetSingleton(null);
+                _player2Input = shared.gameObject.AddComponent<InputHandler>();
+            }
+            finally
+            {
+                SetSingleton(previous);
+            }
+
+            var actions = _inputActionsField.GetValue(_player2Input) as PlayerActionSet;
+            if (actions == null)
+            {
+                Log.LogError("[Coop] player 2's handler built no action set; input stays shared.");
+                Object.Destroy(_player2Input);
+                _player2Input = null;
+                return;
+            }
+
+            // Why this exists, and why it is not just "AddComponent and go": that set is EMPTY.
+            // Unity runs Awake synchronously inside AddComponent but defers Start to the end of
+            // the frame, and OnAwake only news up a HeroActions -- measured in IL, neither it nor
+            // the HeroActions constructor adds a single binding. The first version of this method
+            // stripped and bound right here and reported "0 keyboard/mouse binding(s) removed",
+            // because the keys had not arrived yet. They arrived a frame later, still shared.
+            var muted = PopulateBindings();
+
+            if (pad == null)
+            {
+                var attached = InputManager.Devices != null ? InputManager.Devices.Count : 0;
+                muted = muted ?? $"controller {PadIndex} is not attached ({attached} found)";
+            }
+
+            // Unconditional, and the load-bearing half of the split. Player 2's set now holds
+            // player 1's KEY bindings, and InControl reads those regardless of device -- so
+            // without this, a pad would separate nothing that anyone could see.
+            var stripped = StripSharedBindings(actions);
+
+            // InputDevice.Null is never attached, so an action set pointed at it reads as
+            // unpressed forever. It is how "no input" is STATED, in an API where an empty
+            // IncludeDevices means "every device" -- the same fail-closed move Controller lock
+            // makes for keyboard-only mode.
+            BindToPad(actions, muted == null ? pad : InputDevice.Null);
+
+            // Tell Controller lock to keep its hands off this set. Both modules write
+            // IncludeDevices, so without this they overwrite each other every frame.
+            ControllerLockModule.TakeCoopOwnership(actions);
+
+            _heroInputHandlerField.SetValue(hero2, _player2Input);
+
+            if (muted != null)
+            {
+                Log.LogWarning(
+                    $"[Coop] player 2 CANNOT MOVE: {muted}. Player 1 is unaffected, and player 2 "
+                    + $"is silent rather than sharing player 1's keys ({stripped} binding(s) "
+                    + "stripped). Player 2 can never use the keyboard: InControl reads it "
+                    + "regardless of device, so sharing it would drive both Hornets at once, "
+                    + "which is the problem this exists to fix.");
+                return;
+            }
+
+            // The other half of the split. Restricting player 2 to a pad does not stop that pad
+            // ALSO reaching player 1, whose set reads every device by default -- which would read
+            // as "player 2 works, but moves player 1 too".
+            _player1Actions = _inputActionsField.GetValue(shared) as PlayerActionSet;
+            ExcludeFromPlayer1(pad);
+            _player2Device = pad;
+
+            // BOTH numbers, because each one alone is misleading. The stripped count says player
+            // 1's keys can no longer reach player 2; only the kept count says player 2 has any
+            // controls left to use. A strip that removed everything would report a triumphant 23
+            // and leave a Hornet that cannot move -- indistinguishable, in the log, from success.
+            var dead = new List<string>();
+            var kept = CountDeviceBindings(actions, dead);
+
+            Log.LogInfo(
+                $"[Coop] player 2 is on controller {PadIndex} ('{pad.Name}'): {stripped} "
+                + $"keyboard/mouse binding(s) removed so player 1's keys no longer reach them, "
+                + $"{kept} controller binding(s) kept.");
+
+            if (dead.Count > 0)
+            {
+                // Named, not counted. This is the only line that distinguishes "player 2 works"
+                // from "player 2 kept sixteen menu bindings", and it can only say so per action.
+                Log.LogWarning(
+                    $"[Coop] ...but player 2 has NO pad control over: {string.Join(", ", dead)}. "
+                    + "Those actions are bound to the keyboard only, and the keyboard cannot be "
+                    + "split between two Hornets. Bind them to a controller in the game's own "
+                    + "Options > Controller screen and respawn player 2. Player 1 is unaffected.");
+                return;
+            }
+
+            Log.LogInfo(
+                "[Coop] player 2 drives movement, dash, jump and attack from the pad alone.");
+        }
+
+        /// <summary>
+        /// Loads the game's real bindings into player 2's set, WITHOUT letting the handler start.
+        /// Returns null on success, or the reason player 2 must be muted.
+        /// </summary>
+        private string PopulateBindings()
+        {
+            // Disabled first, and this is not an optimisation -- it is the fix for a defect that
+            // would otherwise appear hours later. Start() subscribes the handler to
+            // Platform.OnSaveStoreStateChanged, whose handler re-runs LoadSavedInputBindings; an
+            // enabled second handler would therefore silently re-add player 2's keyboard bindings
+            // the next time the save store mounts, long after any test had passed.
+            //
+            // Nothing is lost by it. PlayerActionSet attaches ITSELF to InputManager in its
+            // constructor, so player 2's input is read whether or not this component ticks, and
+            // HeroController calls WasButtonQueued exactly zero times (measured), so the queueing
+            // this Update() would do is unused by the only consumer player 2 has.
+            _player2Input.enabled = false;
+
+            // The gate. LoadSavedInputBindings returns immediately unless this is set, which
+            // normally happens inside the Start() just prevented. Setting it is what makes the
+            // population synchronous, and therefore strippable in the same breath rather than a
+            // frame later when the damage is already done.
+            _hasSetupField.SetValue(_player2Input, true);
+
+            // OnUpdateHeroActions is a STATIC event, and LoadSavedInputBindings fires it with the
+            // set it just built -- which would hand player 2's actions to every listener in the
+            // game. Silenced across the call and restored in a finally: the same adoption window
+            // used for the two singletons above, for the same reason.
+            var broadcast = _heroActionsBroadcast.GetValue(null);
+
+            try
+            {
+                _heroActionsBroadcast.SetValue(null, null);
+                _loadSavedBindings.Invoke(_player2Input, null);
+                return null;
+            }
+            catch (System.Exception ex)
+            {
+                // Fail CLOSED, like a missing pad. A half-populated set still holds player 1's
+                // keys, so the safe outcome is a player 2 who cannot move -- never one who
+                // mirrors player 1, which is indistinguishable from having done nothing at all.
+                return "their bindings could not be loaded (" + ex.Message + ")";
+            }
+            finally
+            {
+                _heroActionsBroadcast.SetValue(null, broadcast);
+            }
+        }
+
+        /// <summary>
+        /// Writes the InputHandler singleton, which the game exposes with a PRIVATE setter.
+        ///
+        /// Reflection is the whole reason this is a method rather than an assignment: the
+        /// property reads as public because its getter is, and the compiler is what caught that
+        /// the setter is not. Wrapping it keeps the adoption window in AttachOwnInput readable as
+        /// the three lines it actually is.
+        /// </summary>
+        private void SetSingleton(InputHandler value) =>
+            _setSingletonInstance.Invoke(null, new object[] { value });
+
+        /// <summary>
+        /// Returns player 2 to sharing player 1's input, leaving nothing of ours behind.
+        ///
+        /// Order matters: player 1 gets their pad back BEFORE the handler is destroyed, so an
+        /// exception while tearing down cannot leave player 1 permanently excluded from a
+        /// controller by a player 2 who no longer exists.
+        /// </summary>
+        private void DetachOwnInput()
+        {
+            if (_player1Actions != null && _player2Device != null
+                && _player1Actions.ExcludeDevices != null)
+            {
+                _player1Actions.ExcludeDevices.Remove(_player2Device);
+            }
+
+            _player1Actions = null;
+            _player2Device = null;
+
+            if (_player2Input == null) return;
+
+            var actions = _inputActionsField.GetValue(_player2Input) as PlayerActionSet;
+            if (actions != null) ControllerLockModule.ReleaseCoopOwnership(actions);
+
+            Object.Destroy(_player2Input);
+            _player2Input = null;
+        }
+
+        /// <summary>
+        /// Removes every binding from player 2's set that would read a shared input source, and
+        /// returns how many went.
+        ///
+        /// The count is logged rather than discarded because "player 2 does not respond" and
+        /// "player 2 responds to player 1's keyboard" are different failures with the same
+        /// appearance from the sofa, and this number separates them: a zero here means the strip
+        /// found nothing and the keys are still shared.
+        ///
+        /// The list is copied before removing. Bindings is a read-only VIEW over the list that
+        /// HardRemoveBinding mutates, so removing while enumerating it throws.
+        /// </summary>
+        private int StripSharedBindings(PlayerActionSet actions)
+        {
+            if (actions.Actions == null) return 0;
+
+            var removed = 0;
+
+            foreach (var action in actions.Actions)
+            {
+                if (action == null || action.Bindings == null) continue;
+
+                var doomed = new List<BindingSource>();
+
+                foreach (var binding in action.Bindings)
+                {
+                    if (binding == null) continue;
+                    if (CoopRules.BelongsToPlayer2(KindOf(binding))) continue;
+                    doomed.Add(binding);
+                }
+
+                foreach (var binding in doomed)
+                {
+                    // HardRemoveBinding, not the public RemoveBinding. Measured in IL: the public
+                    // one nulls BoundTo and leaves the entry in regularBindings, which is the list
+                    // the action reads - so it would strip nothing while appearing to work.
+                    _hardRemoveBinding.Invoke(action, new object[] { binding });
+                    removed++;
+                }
+            }
+
+            return removed;
+        }
+
+        /// <summary>
+        /// How many bindings player 2 has left that a controller can actually drive, and - into
+        /// <paramref name="dead"/> - the name of every ESSENTIAL action that has none.
+        ///
+        /// Two outputs because the total answers the wrong question. A set can hold sixteen
+        /// device bindings and still leave Hornet unable to walk, if all sixteen are on menus;
+        /// the total looks healthy in exactly the case the player would call broken. Only the
+        /// per-action list can say "movement and dash survived", which is the claim being made.
+        /// </summary>
+        private static int CountDeviceBindings(PlayerActionSet actions, List<string> dead)
+        {
+            if (actions.Actions == null) return 0;
+
+            var kept = 0;
+
+            foreach (var action in actions.Actions)
+            {
+                if (action == null) continue;
+
+                var mine = 0;
+
+                if (action.Bindings != null)
+                {
+                    foreach (var binding in action.Bindings)
+                    {
+                        if (binding != null && CoopRules.BelongsToPlayer2(KindOf(binding))) mine++;
+                    }
+                }
+
+                kept += mine;
+
+                // Counted per ACTION, which is the whole point of the second parameter. A total
+                // cannot be zero for Dash and healthy overall, and the total is what a strip
+                // leaves looking fine: menu actions keep their pad bindings whatever happens to
+                // movement.
+                if (mine == 0 && CoopRules.IsEssentialAction(action.Name)) dead.Add(action.Name);
+            }
+
+            return kept;
+        }
+
+        /// <summary>
+        /// Classifies a binding by what it actually reads. Anything unrecognised is reported as
+        /// <see cref="CoopBindingKind.Unknown"/> and therefore stripped, because a source we
+        /// cannot account for is exactly the one that might be shared.
+        /// </summary>
+        private static CoopBindingKind KindOf(BindingSource binding)
+        {
+            if (binding is DeviceBindingSource) return CoopBindingKind.Device;
+            if (binding is KeyBindingSource) return CoopBindingKind.Keyboard;
+            if (binding is MouseBindingSource) return CoopBindingKind.Mouse;
+            return CoopBindingKind.Unknown;
+        }
+
+        /// <summary>
+        /// Pins an action set to exactly one pad, in InControl's own supported API: a non-empty
+        /// IncludeDevices is what makes FindActiveDevice consider that list at all.
+        /// </summary>
+        private static void BindToPad(PlayerActionSet actions, InputDevice pad)
+        {
+            var include = actions.IncludeDevices;
+            if (include == null) return;
+
+            include.Clear();
+            include.Add(pad);
+        }
+
+        private void ExcludeFromPlayer1(InputDevice pad)
+        {
+            if (_player1Actions == null) return;
+
+            var exclude = _player1Actions.ExcludeDevices;
+            if (exclude == null || exclude.Contains(pad)) return;
+
+            // ExcludeDevices rather than IncludeDevices on purpose: Controller lock rewrites
+            // IncludeDevices every frame, so anything written there would be gone by the next
+            // one. The two modules use different levers so they cannot fight.
+            exclude.Add(pad);
+        }
+
+        /// <summary>The configured pad index, or the default when settings are not bound yet.</summary>
+        private int PadIndex => _pad != null ? _pad.Value : CoopRules.Player2PadDefault;
+
+        /// <summary>
+        /// The attached device player 2 should read, or null when that pad is not plugged in.
+        /// InputManager.Devices is attach-ordered, so index 1 is the pad that connected first --
+        /// the same order the player thinks in.
+        /// </summary>
+        private InputDevice ResolvePad()
+        {
+            var devices = InputManager.Devices;
+            var attached = devices != null ? devices.Count : 0;
+            var index = CoopRules.ResolvePlayer2Pad(PadIndex, attached);
+
+            return index == CoopRules.NoPad ? null : devices[index - 1];
+        }
+
+        private static string DescribePad(int index) =>
+            index == CoopRules.Player2PadDefault ? "1 (first pad)" : index + " (pad " + index + ")";
+
+        /// <summary>
+        /// Holds player 2 inside the shared view, every frame, for as long as they exist.
+        ///
+        /// A coroutine rather than a Harmony patch on Update: the leash is this mod's own
+        /// behaviour and depends on no game method, so hooking one would add a breakage surface
+        /// for nothing. It ends by itself when player 2 is gone, including when whatever
+        /// destroyed them was not us.
+        /// </summary>
+        private IEnumerator LeashLoop()
+        {
+            while (_player2 != null)
+            {
+                yield return null;
+
+                if (_player2 == null) break;
+                if (!IsOn || !_leash.Value) continue;
+
+                var player1 = HeroController.instance;
+                if (player1 == null) continue;
+
+                var camera = Camera.main;
+                var halfHeight = camera != null && camera.orthographic
+                    ? camera.orthographicSize
+                    : FallbackHalfHeight;
+                var aspect = camera != null && camera.aspect > 0f ? camera.aspect : FallbackAspect;
+
+                var limitX = CoopRules.LeashLimit(
+                    CoopRules.VisibleHalfWidth(halfHeight, aspect), _margin.Value);
+                var limitY = CoopRules.LeashLimit(halfHeight, _margin.Value);
+
+                var anchor = player1.transform.position;
+                var offset = _player2.transform.position - anchor;
+
+                if (!CoopRules.IsOutside(offset.x, limitX) && !CoopRules.IsOutside(offset.y, limitY))
+                    continue;
+
+                _player2.transform.position = anchor + new Vector3(
+                    CoopRules.ClampOffset(offset.x, limitX),
+                    CoopRules.ClampOffset(offset.y, limitY),
+                    offset.z);
+            }
+
+            _leashLoop = null;
+        }
+    }
+}
