@@ -140,6 +140,17 @@ namespace SilksongTweaks
             new HookTarget("InControl.PlayerActionSet", "IncludeDevices",
                 HookKind.PropertyGetter, "ControllerLock");
 
+        // The DIRECT device assignment, and the reason player 2 gets both this and IncludeDevices.
+        // Measured in InControl's IL: FindActiveDevice walks InputManager.Devices and keeps the
+        // one with the most RECENT input that survives the include/exclude filters -- so an
+        // IncludeDevices of exactly one pad still resolves to InputDevice.Null until that pad is
+        // touched, and resolves per frame from activity thereafter. Device short-circuits the
+        // search entirely: ActiveDevice returns it verbatim. Filtering describes which pads are
+        // ELIGIBLE; this states which pad player 2 IS, which is the claim being made.
+        public static readonly HookTarget PlayerActionSetDevice =
+            new HookTarget("InControl.PlayerActionSet", "Device",
+                HookKind.PropertyGetter, "Coop");
+
         public static readonly HookTarget InputManagerDevices =
             new HookTarget("InControl.InputManager", "Devices", HookKind.Field, "ControllerLock");
 
@@ -322,6 +333,7 @@ namespace SilksongTweaks
                 PinBenchField,
                 PlayerActionSetUpdate,
                 PlayerActionSetIncludeDevices,
+                PlayerActionSetDevice,
                 InputManagerDevices,
                 InputDeviceNull,
                 HeroControllerAwake,

@@ -89,9 +89,11 @@ namespace SilksongTweaks.Modules
         private FieldInfo _isGameplaySceneField;
         private MethodInfo _acceptInput;
         private MethodInfo _isInputBlocked;
+        private MethodInfo _setActionSetDevice;
 
         private GameObject _player2;
         private Coroutine _leashLoop;
+        private Coroutine _probeLoop;
 
         /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
         private InputHandler _player2Input;
@@ -222,6 +224,22 @@ namespace SilksongTweaks.Modules
             if (_setSingletonInstance == null)
                 return TweakStatus.Unavailable("ManagerSingleton<InputHandler>.UnsafeInstance not settable");
 
+            // Optional on purpose, and the ONLY optional target in this module. Everything
+            // else here is load-bearing: without it player 2 either shares player 1's keys or is
+            // a hero the game deletes. This one is a sharper way to say something IncludeDevices
+            // already says, so a rename should cost precision, not the feature.
+            _setActionSetDevice = AccessTools.PropertySetter(
+                AccessTools.TypeByName(HookTargets.PlayerActionSetDevice.DeclaringType),
+                HookTargets.PlayerActionSetDevice.Member);
+
+            if (_setActionSetDevice == null)
+            {
+                Log.LogWarning(
+                    "[Coop] PlayerActionSet.Device is not settable in this build; player 2 falls "
+                    + "back to IncludeDevices alone. They will read the pad from the first press "
+                    + "rather than from spawn.");
+            }
+
             _hardRemoveBinding = AccessTools.Method(
                 AccessTools.TypeByName(HookTargets.PlayerActionHardRemoveBinding.DeclaringType),
                 HookTargets.PlayerActionHardRemoveBinding.Member);
@@ -309,6 +327,12 @@ namespace SilksongTweaks.Modules
             // failures actually happen: supply of input, then willingness to read it, then camera.
             Plugin.Instance.Run(OpenInputGates());
 
+            // Every check above measures a fact at spawn time, and all of them can be green while
+            // player 2 stands still -- that is exactly what happened. The probe is the only one
+            // that samples a stick being PUSHED, so it is the only one that can name which layer
+            // is dead rather than confirming the layers it can see.
+            _probeLoop = Plugin.Instance.Run(new CoopProbe(Log).Watch(_player2, _player2Input));
+
             _leashLoop = Plugin.Instance.Run(LeashLoop());
             MarkFired();
             Log.LogInfo("[Coop] player 2 spawned; player 1 keeps the camera and the save.");
@@ -378,6 +402,12 @@ namespace SilksongTweaks.Modules
             {
                 Plugin.Instance.StopCoroutine(_leashLoop);
                 _leashLoop = null;
+            }
+
+            if (_probeLoop != null)
+            {
+                Plugin.Instance.StopCoroutine(_probeLoop);
+                _probeLoop = null;
             }
 
             DetachOwnInput();
@@ -458,7 +488,14 @@ namespace SilksongTweaks.Modules
             if (pad == null)
             {
                 var attached = InputManager.Devices != null ? InputManager.Devices.Count : 0;
-                muted = muted ?? $"controller {PadIndex} is not attached ({attached} found)";
+                // The number the player has to act on, not just the one they set. "controller 2
+                // is not attached" is true and leaves them to work out that their single pad is
+                // number 1 -- and while they work it out, that pad keeps driving player 1.
+                var remedy = attached > 0
+                    ? $"; set Player 2 pad to 1-{attached} in the panel"
+                    : "; no controller is attached at all";
+
+                muted = muted ?? $"controller {PadIndex} is not attached ({attached} found){remedy}";
             }
 
             // Unconditional, and the load-bearing half of the split. Player 2's set now holds
@@ -480,10 +517,18 @@ namespace SilksongTweaks.Modules
 
             if (muted != null)
             {
+                // "Player 1 is unaffected" is what this used to claim, and in THIS branch it was
+                // false -- an assertion about a guarantee the code never made. Player 2 claiming
+                // no device is exactly what leaves every attached pad on player 1, so the muted
+                // state and "the keyboard and the pad drive the same Hornet" are one state seen
+                // from two sides, not two bugs. Saying so here is what stops the next reader
+                // hunting a second defect that does not exist.
                 Log.LogWarning(
-                    $"[Coop] player 2 CANNOT MOVE: {muted}. Player 1 is unaffected, and player 2 "
-                    + $"is silent rather than sharing player 1's keys ({stripped} binding(s) "
-                    + "stripped). Player 2 can never use the keyboard: InControl reads it "
+                    $"[Coop] player 2 CANNOT MOVE: {muted}. Player 2 is silent rather than "
+                    + $"sharing player 1's keys ({stripped} binding(s) stripped), but because "
+                    + "player 2 claimed NO pad, every attached pad still reaches PLAYER 1 - so "
+                    + "the keyboard and the controller will drive the same Hornet until the pad "
+                    + "number is right. Player 2 can never use the keyboard: InControl reads it "
                     + "regardless of device, so sharing it would drive both Hornets at once, "
                     + "which is the problem this exists to fix.");
                 return;
@@ -710,16 +755,34 @@ namespace SilksongTweaks.Modules
         }
 
         /// <summary>
-        /// Pins an action set to exactly one pad, in InControl's own supported API: a non-empty
-        /// IncludeDevices is what makes FindActiveDevice consider that list at all.
+        /// Pins an action set to exactly one pad, both ways InControl offers, because they answer
+        /// different questions and only one of them is a statement.
+        ///
+        /// IncludeDevices is a FILTER. Measured in FindActiveDevice's IL, the set walks every
+        /// attached device each frame and keeps the one whose input is most recent among those
+        /// the filter admits -- so a set restricted to one pad still reports InputDevice.Null
+        /// until that pad is physically touched, and re-derives its device from activity forever
+        /// after. Device is an ASSIGNMENT: ActiveDevice returns it verbatim and the search is
+        /// skipped. Player 2 IS that pad from the frame they spawn, which is what makes the
+        /// probe's first sample meaningful instead of merely early.
+        ///
+        /// Both are written. Device alone would leave IncludeDevices empty, which InControl reads
+        /// as "every device" for any code path that consults the filter directly -- including
+        /// Controller lock, which shares this property.
         /// </summary>
-        private static void BindToPad(PlayerActionSet actions, InputDevice pad)
+        private void BindToPad(PlayerActionSet actions, InputDevice pad)
         {
             var include = actions.IncludeDevices;
-            if (include == null) return;
+            if (include != null)
+            {
+                include.Clear();
+                include.Add(pad);
+            }
 
-            include.Clear();
-            include.Add(pad);
+            // Reflection, not `actions.Device = pad`, for the same reason as UnsafeInstance: the
+            // property reads as public because its getter is, and a game update that narrows the
+            // setter would break the build rather than the player -- which is the wrong end.
+            _setActionSetDevice?.Invoke(actions, new object[] { pad });
         }
 
         private void ExcludeFromPlayer1(InputDevice pad)

@@ -15,7 +15,14 @@
   game sets `acceptingInput` on a hero that is not `HeroController.instance`, which is why an
   earlier build produced a player 2 with perfect bindings who would not move. Verified end to end
   in [docs/SAME-SCREEN-COOP-TEST.md](docs/SAME-SCREEN-COOP-TEST.md); pad-driven movement itself is
-  still unconfirmed, because gamepad input cannot be synthesised.
+  still unconfirmed, because gamepad input cannot be synthesised — so spawning now also starts a
+  20-second **co-op probe** that samples the pad, the hero's input fields and player 2's position
+  while someone holds the stick, and closes with a verdict naming the first dead layer (SUPPLY /
+  DEMAND / PHYSICS / BODY) instead of a wall of green static checks.
+- **Co-op: a pad that is not attached no longer looks like two bugs.** Pointing `Player2Controller`
+  at a missing pad correctly muted player 2, but the warning claimed *"Player 1 is unaffected"* —
+  false in exactly that branch, because a player 2 who claims no device is what leaves every pad on
+  player 1. It now says so, and names the pad range to choose from.
 - **Local co-op** — `packaging/local-coop.sh --keyboard` launches two windows, player 1 on the
   keyboard and player 2 on a pad, and leaves window 1 focused. See
   [docs/LOCAL-COOP.md](docs/LOCAL-COOP.md), including what is still untested.

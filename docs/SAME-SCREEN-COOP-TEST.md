@@ -174,17 +174,36 @@ who kept sixteen menu bindings and cannot move.
 
 ## The one thing left to do, and it is on your side
 
-**Jump, Attack and Dash have no controller binding in your Silksong settings** — they are bound to
-the keyboard only, and the keyboard cannot be split between two Hornets. Movement (Left / Right /
-Up / Down) *is* pad-bound, so player 2 can already walk.
+> **SUPERSEDED 2026-08-30.** This section used to say Jump, Attack and Dash had no pad binding.
+> That was true of an earlier settings state and is no longer the failure: the run of 2026-08-30
+> logged `31 controller binding(s) kept` and *"player 2 drives movement, dash, jump and attack
+> from the pad alone"* — no dead essential action — and the pad still did nothing. The real cause
+> is below. Left in place rather than deleted, because a test doc that quietly rewrites its own
+> history teaches you to distrust the parts that are still true.
 
-Fix it in the game, not the mod:
+**`Player2Controller` pointed at a pad that is not plugged in.** The config said pad **2**; one pad
+is attached. `ResolvePlayer2Pad` fails closed by design — rather than hand player 2 the shared
+input, it gives them `InputDevice.Null` — so player 2 became a statue.
 
-> **Options → Controller**, bind **Jump**, **Attack** and **Dash** to pad buttons, then respawn
-> player 2 (**F8** → *Same-screen co-op* → **Player 2 → Spawn / remove**, twice).
+The part that is easy to miss, and the reason this reads as a *second* bug: a player 2 who claims
+no pad is exactly what leaves **every** attached pad on **player 1**. So the same state shows up
+as two different complaints — *"player 2 cannot move"* and *"the keyboard and the controller both
+drive the same Hornet"* — which are one fault seen from either end, not two.
 
-The warning line will disappear and be replaced by
-`[Coop] player 2 drives movement, dash, jump and attack from the pad alone.`
+Fix it in the panel, not the game:
+
+> **F8** → *Same-screen co-op* → set **Player 2 pad** to **1**, then respawn player 2
+> (**Player 2 → Spawn / remove**, twice).
+
+Success reads:
+
+```
+[Coop] player 2 is on controller 1 ('<pad name>'): 23 keyboard/mouse binding(s) removed ...
+[Coop] player 2 drives movement, dash, jump and attack from the pad alone.
+```
+
+The `ExcludeFromPlayer1` call that pins the pad away from player 1 runs **only** on that path —
+which is why the muted state and the shared-control symptom always arrive together.
 
 ## What is still unverified
 
