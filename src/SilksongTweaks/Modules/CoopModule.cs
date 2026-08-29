@@ -94,6 +94,7 @@ namespace SilksongTweaks.Modules
         private GameObject _player2;
         private Coroutine _leashLoop;
         private Coroutine _probeLoop;
+        private Coroutine _sceneWatch;
 
         /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
         private InputHandler _player2Input;
@@ -334,6 +335,12 @@ namespace SilksongTweaks.Modules
             _probeLoop = Plugin.Instance.Run(new CoopProbe(Log).Watch(_player2, _player2Input));
 
             _leashLoop = Plugin.Instance.Run(LeashLoop());
+
+            // Not optional, and not a tidy-up: without it player 2 is a PERMANENT leak. The clone
+            // survives its own Awake by taking the branch that claims the singleton, and that
+            // branch's body ends in DontDestroyOnLoad(this) -- so the very trick that makes co-op
+            // possible is what marks player 2 to outlive every scene load.
+            _sceneWatch = Plugin.Instance.Run(SceneWatchdog());
             MarkFired();
             Log.LogInfo("[Coop] player 2 spawned; player 1 keeps the camera and the save.");
         }
@@ -410,6 +417,10 @@ namespace SilksongTweaks.Modules
                 _probeLoop = null;
             }
 
+            // _sceneWatch is deliberately NOT stopped here. Despawn is reachable FROM that
+            // coroutine, and a coroutine that stops itself mid-body is the kind of thing that
+            // works until the day it does not. It ends on its own next frame, because its only
+            // loop condition is that player 2 exists -- which the two lines below make false.
             DetachOwnInput();
 
             Object.Destroy(_player2);
@@ -817,6 +828,65 @@ namespace SilksongTweaks.Modules
 
         private static string DescribePad(int index) =>
             index == CoopRules.Player2PadDefault ? "1 (first pad)" : index + " (pad " + index + ")";
+
+        /// <summary>
+        /// Removes player 2 when the game leaves gameplay, and is the reason player 2 is not a
+        /// permanent leak.
+        ///
+        /// HeroController.Awake's claim branch ends in DontDestroyOnLoad(this), and the clone is
+        /// forced down that branch on purpose -- so player 2 survives every scene load, walks
+        /// into the main menu and keeps running FixedUpdate there. That is not a theory: it is
+        /// the NullReferenceException in ToolItemManager.IsToolEquipped seen once per quit, fired
+        /// by a hero still simulating after the manager it reads was destroyed.
+        ///
+        /// The quieter half is worse. Nothing else calls Despawn, so DetachOwnInput never ran on
+        /// a quit either -- and that is what removes player 2's pad from player 1's
+        /// ExcludeDevices. InputHandler is a ManagerSingleton that also survives scene loads, so
+        /// player 1 would lose that controller for the REST OF THE SESSION, with no message and
+        /// nothing on screen to connect it to co-op.
+        ///
+        /// Polled rather than hooked to SceneManager.activeSceneChanged, because the decision
+        /// needs a DURATION and an event only offers an instant: see the grace period in
+        /// CoopRules.NonGameplayGraceSeconds.
+        /// </summary>
+        private IEnumerator SceneWatchdog()
+        {
+            var held = 0f;
+
+            while (_player2 != null)
+            {
+                yield return null;
+                if (_player2 == null) break;
+
+                held = CoopRules.AccumulateNonGameplay(
+                    held, InNonGameplayScene(), Time.unscaledDeltaTime);
+
+                if (!CoopRules.ShouldRemovePlayer2(held)) continue;
+
+                Log.LogInfo(
+                    "[Coop] the game left gameplay, so player 2 was removed and player 1's "
+                    + "controller was handed back. Press Spawn again after loading a save.");
+
+                Despawn();
+                break;
+            }
+
+            _sceneWatch = null;
+        }
+
+        /// <summary>
+        /// Whether the game is currently outside a playable scene.
+        ///
+        /// UnsafeInstance, not instance: this runs during teardown, and `instance` lazily
+        /// re-caches through FindObjectOfType. Asking a dying scene to go looking for a
+        /// GameManager is how a diagnostic becomes a second bug. A missing GameManager counts as
+        /// non-gameplay, which is the safe direction -- it removes player 2.
+        /// </summary>
+        private static bool InNonGameplayScene()
+        {
+            var gm = GameManager.UnsafeInstance;
+            return gm == null || gm.IsNonGameplayScene();
+        }
 
         /// <summary>
         /// Holds player 2 inside the shared view, every frame, for as long as they exist.

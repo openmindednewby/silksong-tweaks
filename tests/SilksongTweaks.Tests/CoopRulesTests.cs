@@ -237,4 +237,55 @@ public class CoopRulesTests
         Assert.True(limitX > limitY, "a 16:9 screen is wider than it is tall");
         Assert.True(limitX > CoopRules.SpawnOffsetX, "player 2 must spawn inside their own leash");
     }
+
+    [Fact]
+    public void A_door_between_two_rooms_does_not_delete_player_2()
+    {
+        // The failure this rule exists to prevent, expressed as the sequence that causes it: a
+        // room transition reports non-gameplay for a few frames in the MIDDLE of a scene load.
+        // Removing on the first such frame would delete player 2 every time the pair walked
+        // through a door, which is a louder fault than the leak it was meant to fix.
+        var held = 0f;
+
+        held = CoopRules.AccumulateNonGameplay(held, true, 0.1f);
+        held = CoopRules.AccumulateNonGameplay(held, true, 0.1f);
+        Assert.False(CoopRules.ShouldRemovePlayer2(held));
+
+        // Gameplay returns, and the timer must go back to zero rather than merely pause -- two
+        // separate doors must not add up to a quit.
+        held = CoopRules.AccumulateNonGameplay(held, false, 0.1f);
+        Assert.Equal(0f, held);
+    }
+
+    [Fact]
+    public void A_quit_to_the_menu_does_remove_player_2()
+    {
+        // Non-gameplay that never ends is the state the watchdog exists for: the clone is
+        // DontDestroyOnLoad, so left alone it simulates in the main menu and player 1 never gets
+        // their controller back.
+        var held = 0f;
+
+        for (var frame = 0; frame < 100; frame++)
+            held = CoopRules.AccumulateNonGameplay(held, true, 0.05f);
+
+        Assert.True(CoopRules.ShouldRemovePlayer2(held));
+    }
+
+    [Fact]
+    public void The_grace_period_is_longer_than_a_frame_and_shorter_than_patience()
+    {
+        // Bounds rather than a value, because the exact number is a judgement call and pinning it
+        // would make this test a copy of the constant instead of a check on it.
+        Assert.True(CoopRules.NonGameplayGraceSeconds > 0.1f, "must survive a scene load");
+        Assert.True(CoopRules.NonGameplayGraceSeconds <= 3f, "must not simulate in the menu");
+    }
+
+    [Fact]
+    public void A_stalled_clock_cannot_accumulate_grace()
+    {
+        // Time.unscaledDeltaTime is 0 on the frame a scene finishes loading. A timer that grew on
+        // a zero delta would be counting FRAMES while claiming to count seconds.
+        Assert.Equal(0.5f, CoopRules.AccumulateNonGameplay(0.5f, true, 0f));
+        Assert.Equal(0.5f, CoopRules.AccumulateNonGameplay(0.5f, true, -1f));
+    }
 }

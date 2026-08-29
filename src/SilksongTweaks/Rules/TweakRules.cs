@@ -264,6 +264,33 @@ namespace SilksongTweaks.Rules
         public const int NoPad = 0;
 
         /// <summary>
+        /// How long the game must CONTINUOUSLY report a non-gameplay scene before player 2 is
+        /// removed.
+        ///
+        /// A grace period rather than an immediate check, and the grace is the whole point: a
+        /// door between two rooms is also a scene load, and the game reports non-gameplay for a
+        /// few frames in the middle of one. Removing on the first such frame would delete player
+        /// 2 every time the pair walked through a door -- a far more visible fault than the one
+        /// being fixed. A quit to the menu stays non-gameplay indefinitely, so a threshold
+        /// separates the two without needing to know a single scene name.
+        /// </summary>
+        public const float NonGameplayGraceSeconds = 1f;
+
+        /// <summary>
+        /// Runs the grace timer: accumulates while the scene is non-gameplay, and RESETS the
+        /// moment gameplay returns. The reset is what makes a room transition survivable.
+        /// </summary>
+        public static float AccumulateNonGameplay(float held, bool nonGameplay, float delta)
+        {
+            if (!nonGameplay) return 0f;
+            return delta <= 0f ? held : held + delta;
+        }
+
+        /// <summary>True once the non-gameplay state has lasted long enough to be a real exit.</summary>
+        public static bool ShouldRemovePlayer2(float heldSeconds) =>
+            heldSeconds >= NonGameplayGraceSeconds;
+
+        /// <summary>
         /// True when a binding of this kind belongs to PLAYER 2's action set.
         ///
         /// Only device bindings do, and the reason is the whole reason this rule exists rather
