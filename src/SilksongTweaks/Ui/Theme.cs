@@ -28,6 +28,9 @@ namespace SilksongTweaks.Ui
         public GUIStyle Value { get; private set; }
         public GUIStyle Badge { get; private set; }
         public GUIStyle Footer { get; private set; }
+
+        /// <summary>The pinned strip that explains the row you are on.</summary>
+        public GUIStyle Hint { get; private set; }
         public GUIStyle Credits { get; private set; }
         public GUIStyle Toast { get; private set; }
 
@@ -82,6 +85,12 @@ namespace SilksongTweaks.Ui
             // aligned columns stay aligned instead of reflowing into a block.
             Footer = new GUIStyle(GUI.skin.label) { fontSize = 12, wordWrap = false };
             Footer.normal.textColor = Muted;
+
+            // Silk rather than Muted: this is the line that answers "what does this row
+            // do", so it is the one piece of help text that must not read as fine print.
+            // Wraps, because tooltips are sentences.
+            Hint = new GUIStyle(GUI.skin.label) { fontSize = 12, wordWrap = true };
+            Hint.normal.textColor = Silk;
 
             // Prose, so it must wrap — unlike the aligned key list above.
             Credits = new GUIStyle(GUI.skin.label) { fontSize = 11, wordWrap = true };

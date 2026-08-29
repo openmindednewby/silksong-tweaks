@@ -86,7 +86,9 @@ namespace SilksongTweaks.Modules
                     new AcceptableValueRange<int>(KeyboardOnly, MaxJoystickIndex)));
 
             AddRow(new IntRow("Joystick",
-                "-1 = keyboard only. 0 = all controllers. 1 = first pad, 2 = second pad.",
+                "-1 = keyboard only. 0 = all controllers. 1 = first pad, 2 = second pad. "
+                + "For two-window co-op run packaging/local-coop.sh --keyboard and keep "
+                + "window 1 focused — the keyboard follows focus and cannot be filtered.",
                 _joystickIndex, KeyboardOnly, MaxJoystickIndex, ControllerRules.Describe));
         }
 

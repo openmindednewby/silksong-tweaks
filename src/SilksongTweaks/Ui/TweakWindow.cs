@@ -17,6 +17,9 @@ namespace SilksongTweaks.Ui
         private static readonly Vector2 Size = new Vector2(600f, 600f);
         private const int FloatSliderSteps = 20;
 
+        /// <summary>Three lines at the hint font. Fixed — see <see cref="DrawHint"/>.</summary>
+        private const float HintHeight = 52f;
+
         private readonly ModuleRegistry _registry;
         private readonly Theme _theme = new Theme();
         private readonly PanelInput _input = new PanelInput();
@@ -208,9 +211,53 @@ namespace SilksongTweaks.Ui
                 _viewHeight = GUILayoutUtility.GetLastRect().height;
             }
 
+            // Outside the scroll view on purpose: help that scrolls away is help you cannot read
+            // while you are changing the thing it describes.
+            DrawHint();
+
             ApplyAutoScroll();
 
             GUI.DragWindow(new Rect(0f, 0f, Size.x, 22f));
+        }
+
+        /// <summary>
+        /// The only place a row's tooltip is ever shown.
+        ///
+        /// Every row in this panel already built a GUIContent carrying a tooltip, and IMGUI's
+        /// contract is that it parks the hovered control's tooltip on GUI.tooltip and draws
+        /// NOTHING with it — so every one of those strings was invisible until this strip
+        /// existed. Written help that no one can see is the same defect as no help at all, and
+        /// harder to notice.
+        ///
+        /// Hover wins when the mouse is over a row, because that is what a mouse user just asked
+        /// for. Otherwise it follows the keyboard/gamepad cursor — which is the only tooltip a
+        /// gamepad can reach at all, since a pad cannot hover.
+        ///
+        /// FIXED HEIGHT, not sized to its text: GUI.tooltip is empty during Layout and populated
+        /// during Repaint, so a strip that grew with its content would report two different sizes
+        /// in the two passes, which is precisely what makes IMGUI throw layout mismatch errors.
+        /// </summary>
+        private void DrawHint()
+        {
+            var hovered = GUI.tooltip;
+            string text;
+
+            if (!string.IsNullOrEmpty(hovered))
+            {
+                text = hovered;
+            }
+            else if (_focus >= 0 && _focus < _nav.Count)
+            {
+                var focused = _nav[_focus];
+                text = focused.Module.DisplayName + "   ·   " + focused.Row.Label +
+                       "\n" + focused.Row.Tooltip;
+            }
+            else
+            {
+                text = string.Empty;
+            }
+
+            GUILayout.Label(text, _theme.Hint, GUILayout.Height(HintHeight));
         }
 
         private void DrawConflictWarning()
