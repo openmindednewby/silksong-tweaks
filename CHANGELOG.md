@@ -30,6 +30,13 @@
   have them either until the pad is first touched, so the fix lands on your next button press.
   The old warning on this path advised rebinding in *Options > Controller*; that was a guess at a
   cause, and the wrong one — it sent you to re-enter settings that were already correct.
+- **Co-op: quitting no longer throws.** Leaving gameplay removes player 2, but that removal is
+  graced by a second so a door between two rooms cannot delete them -- and that same second was a
+  second of player 2 running `FixedUpdate` through a scene whose managers had already been
+  destroyed. Measured: exactly one `NullReferenceException` per quit, from
+  `HeroController.GetMaxFallVelocity` reaching `ToolItemManager.IsToolEquipped`. Player 2 now stops
+  simulating the moment the managers are gone, which is a different question from whether they
+  should be removed and is answered without any grace at all.
 - **Co-op: a pad that is not attached no longer looks like two bugs.** Pointing `Player2Controller`
   at a missing pad correctly muted player 2, but the warning claimed *"Player 1 is unaffected"* —
   false in exactly that branch, because a player 2 who claims no device is what leaves every pad on

@@ -332,6 +332,26 @@ namespace SilksongTweaks.Rules
         /// True when losing this action leaves player 2 unable to PLAY, as opposed to merely
         /// unable to open a menu.
         /// </summary>
+        /// <summary>
+        /// Whether player 2 must stop simulating THIS FRAME, ahead of being removed.
+        ///
+        /// Two separate questions, deliberately not merged. Leaving gameplay decides whether
+        /// player 2 should eventually go, and that decision is graced by a second so a door
+        /// between two rooms cannot delete them. The managers being gone decides whether player 2
+        /// is safe to keep TICKING meanwhile, and it admits no grace at all:
+        /// HeroController.FixedUpdate reaches GetMaxFallVelocity, which reaches
+        /// ToolItemManager.IsToolEquipped, which dereferences its singleton without checking it.
+        ///
+        /// Gated on the managers rather than on the scene because every door reports non-gameplay
+        /// for a few frames while the managers stay alive. Stopping the hero on the scene alone
+        /// would disable and re-enable player 2 at every doorway to silence a line that only ever
+        /// appears on quit.
+        /// </summary>
+        public static bool ShouldStopSimulating(bool nonGameplay, bool managersGone)
+        {
+            return nonGameplay && managersGone;
+        }
+
         /// <summary>How long to keep waiting for the pad's buttons to become copyable.</summary>
         public const float PadAdoptionWatchSeconds = 30f;
 

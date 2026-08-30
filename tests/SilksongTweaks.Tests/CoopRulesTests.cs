@@ -328,4 +328,32 @@ public class CoopRulesTests
         Assert.True(CoopRules.PadAdoptionPollSeconds > 0f);
         Assert.True(CoopRules.PadAdoptionPollSeconds < CoopRules.PadAdoptionWatchSeconds);
     }
+
+    [Fact]
+    public void A_door_between_two_rooms_does_not_stop_player_2_simulating()
+    {
+        // The one that matters. Every doorway reports non-gameplay for a few frames while the
+        // managers stay alive, and the grace period exists precisely so those frames are ignored.
+        // Gating the hero on the scene alone would disable and re-enable player 2 at every door,
+        // trading a log line that only appears on quit for a stutter in normal play.
+        Assert.False(CoopRules.ShouldStopSimulating(nonGameplay: true, managersGone: false));
+    }
+
+    [Fact]
+    public void A_torn_down_scene_stops_player_2_simulating_at_once()
+    {
+        // No grace here, deliberately. HeroController.FixedUpdate reaches GetMaxFallVelocity,
+        // which reaches ToolItemManager.IsToolEquipped, which dereferences its singleton without
+        // checking it -- so every frame of grace is another thrown NullReferenceException.
+        Assert.True(CoopRules.ShouldStopSimulating(nonGameplay: true, managersGone: true));
+    }
+
+    [Fact]
+    public void Live_gameplay_never_stops_player_2_simulating()
+    {
+        // Both halves of the guard are load-bearing: a manager that has not been cached yet must
+        // never be able to freeze a player 2 who is mid-room.
+        Assert.False(CoopRules.ShouldStopSimulating(nonGameplay: false, managersGone: false));
+        Assert.False(CoopRules.ShouldStopSimulating(nonGameplay: false, managersGone: true));
+    }
 }

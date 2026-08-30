@@ -1019,8 +1019,21 @@ namespace SilksongTweaks.Modules
                 yield return null;
                 if (_player2 == null) break;
 
+                var nonGameplay = InNonGameplayScene();
+
+                // Before the grace period is spent, not after it. The grace is what stops a door
+                // deleting player 2 -- and it is also a full second in which player 2 keeps
+                // running FixedUpdate through a scene whose managers have been destroyed.
+                // Measured: exactly one NullReferenceException per quit, thrown from
+                // HeroController.FixedUpdate in that gap, AFTER the removal rule was already
+                // correct. A bounded leak is still a leak.
+                if (CoopRules.ShouldStopSimulating(nonGameplay, ManagersAreGone()))
+                {
+                    StopPlayer2Simulating();
+                }
+
                 held = CoopRules.AccumulateNonGameplay(
-                    held, InNonGameplayScene(), Time.unscaledDeltaTime);
+                    held, nonGameplay, Time.unscaledDeltaTime);
 
                 if (!CoopRules.ShouldRemovePlayer2(held)) continue;
 
@@ -1033,6 +1046,41 @@ namespace SilksongTweaks.Modules
             }
 
             _sceneWatch = null;
+        }
+
+        /// <summary>
+        /// Whether the managers player 2 depends on have been torn down.
+        ///
+        /// ToolItemManager specifically, because that is the one measured throwing: it is what
+        /// GetMaxFallVelocity reaches on every FixedUpdate. UnsafeInstance is the raw static
+        /// field -- Instance logs and SilentInstance lazily re-caches through FindObjectOfType,
+        /// and asking a dying scene to go looking for a manager is how a guard becomes the second
+        /// bug.
+        /// </summary>
+        private static bool ManagersAreGone()
+        {
+            return ManagerSingleton<ToolItemManager>.UnsafeInstance == null;
+        }
+
+        /// <summary>
+        /// Stops player 2 ticking, without destroying them.
+        ///
+        /// Disabling rather than destroying keeps this reversible and keeps it OFF the removal
+        /// path: removal hands player 1's controller back and is graced for a reason, and a guard
+        /// against an exception must not be able to short-circuit that. Idempotent, because this
+        /// runs once a frame for as long as the grace lasts.
+        /// </summary>
+        private void StopPlayer2Simulating()
+        {
+            var hero = _player2 != null ? _player2.GetComponent<HeroController>() : null;
+            if (hero == null || !hero.enabled) return;
+
+            hero.enabled = false;
+
+            Log.LogInfo(
+                "[Coop] player 2 stopped simulating: the scene's managers are gone, and a hero "
+                + "that keeps running FixedUpdate through a teardown throws once a frame. "
+                + "Removal follows.");
         }
 
         /// <summary>
