@@ -95,6 +95,7 @@ namespace SilksongTweaks.Modules
         private Coroutine _leashLoop;
         private Coroutine _probeLoop;
         private Coroutine _sceneWatch;
+        private Coroutine _padAdoptLoop;
 
         /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
         private InputHandler _player2Input;
@@ -417,6 +418,12 @@ namespace SilksongTweaks.Modules
                 _probeLoop = null;
             }
 
+            if (_padAdoptLoop != null)
+            {
+                Plugin.Instance.StopCoroutine(_padAdoptLoop);
+                _padAdoptLoop = null;
+            }
+
             // _sceneWatch is deliberately NOT stopped here. Despawn is reachable FROM that
             // coroutine, and a coroutine that stops itself mid-body is the kind of thing that
             // works until the day it does not. It ends on its own next frame, because its only
@@ -552,6 +559,11 @@ namespace SilksongTweaks.Modules
             ExcludeFromPlayer1(pad);
             _player2Device = pad;
 
+            // Before the count below, not after, because the count is what gets REPORTED. A fix
+            // applied after the measurement produces a log describing a state that no longer
+            // exists, which is worse than no log at all.
+            AdoptPadButtons(actions);
+
             // BOTH numbers, because each one alone is misleading. The stripped count says player
             // 1's keys can no longer reach player 2; only the kept count says player 2 has any
             // controls left to use. A strip that removed everything would report a triumphant 23
@@ -568,11 +580,20 @@ namespace SilksongTweaks.Modules
             {
                 // Named, not counted. This is the only line that distinguishes "player 2 works"
                 // from "player 2 kept sixteen menu bindings", and it can only say so per action.
+                // The advice here used to be "bind them in Options > Controller", which was a
+                // GUESS at a cause and the wrong one: those bindings already exist, in
+                // gs.controllerMapping. They are simply not APPLIED until a controller has been
+                // used once -- so the old text sent the player off to re-enter settings that were
+                // already correct, to fix something that was about to fix itself.
                 Log.LogWarning(
-                    $"[Coop] ...but player 2 has NO pad control over: {string.Join(", ", dead)}. "
-                    + "Those actions are bound to the keyboard only, and the keyboard cannot be "
-                    + "split between two Hornets. Bind them to a controller in the game's own "
-                    + "Options > Controller screen and respawn player 2. Player 1 is unaffected.");
+                    $"[Coop] ...player 2 has no pad control over {string.Join(", ", dead)} YET. "
+                    + $"PRESS ANY BUTTON ON CONTROLLER {PadIndex} NOW - player 2 picks those "
+                    + "bindings up within a few seconds of the pad being used. The game applies a "
+                    + "pad's button mapping only once a controller has actually been touched, and "
+                    + "player 2 was built from a panel you opened with the keyboard, so that had "
+                    + "not happened yet. Nothing needs rebinding in Options.");
+
+                _padAdoptLoop = Plugin.Instance.Run(AdoptPadButtonsLoop(actions));
                 return;
             }
 
@@ -750,6 +771,146 @@ namespace SilksongTweaks.Modules
             }
 
             return kept;
+        }
+
+        /// <summary>
+        /// Gives player 2 the pad buttons the game never bound, by copying player 1's, and
+        /// returns how many bindings were adopted.
+        ///
+        /// This is why player 2 could walk but not jump. Measured in InputHandler's IL, only
+        /// SetupNonMappableBindings is unconditional -- that is where movement comes from, which
+        /// is exactly the half that worked. Every mappable button is bound by MapControllerButtons,
+        /// and LoadSavedInputBindings reaches it only through:
+        ///
+        ///     if (InputManager.ActiveDevice != null AND ActiveDevice.IsAttached)
+        ///         ControllerActivated(ActiveDevice);  // -> SetActiveGamepadType -> MapControllerButtons
+        ///
+        /// So a set built while no controller has yet been TOUCHED gets movement and no buttons at
+        /// all. Player 2's set is built when the player clicks Spawn in a panel they opened with
+        /// the keyboard, so that gate is shut nearly every time. The bindings were never missing;
+        /// they were never applied.
+        ///
+        /// Copying player 1's live bindings rather than calling MapControllerButtons ourselves is
+        /// deliberate, and not squeamishness. That method opens with inputActions.Reset() and
+        /// re-adds the KEYBOARD -- undoing the split this module exists to make -- and when
+        /// gs.LoadGamepadSettings fails it calls gs.ResetGamepadSettings, which overwrites the
+        /// player's own controller remaps in shared GameSettings. A feature may not repair itself
+        /// by discarding the player's settings.
+        /// </summary>
+        private int AdoptPadButtons(PlayerActionSet actions)
+        {
+            if (actions == null || actions.Actions == null) return 0;
+            if (_player1Actions == null || _player1Actions.Actions == null) return 0;
+
+            var adopted = 0;
+
+            foreach (var action in actions.Actions)
+            {
+                if (action == null || HasDeviceBinding(action)) continue;
+
+                var source = FindAction(_player1Actions, action.Name);
+                if (source == null || source.Bindings == null) continue;
+
+                foreach (var binding in source.Bindings)
+                {
+                    var device = binding as DeviceBindingSource;
+                    if (device == null) continue;
+
+                    // A NEW source, never player 1's instance. A BindingSource is stored by
+                    // reference in both sets and carries per-binding state, so handing the same
+                    // object to two action sets is the shared-mutable-state defect this whole
+                    // module exists to prevent, in miniature.
+                    if (action.AddBinding(new DeviceBindingSource(device.Control))) adopted++;
+                }
+            }
+
+            return adopted;
+        }
+
+        /// <summary>
+        /// Keeps trying to adopt those buttons for as long as it is worth trying.
+        ///
+        /// The first attempt legitimately finds nothing to copy, because the gate above closes on
+        /// PLAYER 1 too: until the pad is touched, neither set has the buttons. Vanilla opens it
+        /// from its own Update the moment a device goes active, so the fix arrives one press
+        /// later -- which is precisely what the player is about to do anyway.
+        ///
+        /// Polling rather than hooking InControl's device-active event keeps this outside the
+        /// game's own control flow. A retry of this kind must never be able to break a spawn, and
+        /// the cost is two list walks twice a second for at most half a minute.
+        /// </summary>
+        private IEnumerator AdoptPadButtonsLoop(PlayerActionSet actions)
+        {
+            var elapsed = 0f;
+
+            while (CoopRules.ShouldKeepAdoptingPadButtons(elapsed, DeadEssentialCount(actions)))
+            {
+                yield return new WaitForSeconds(CoopRules.PadAdoptionPollSeconds);
+                elapsed += CoopRules.PadAdoptionPollSeconds;
+
+                // Not tidiness: Despawn stops this coroutine, but a scene change can destroy
+                // player 2 between two yields, and an action set read off a destroyed handler is
+                // the kind of null that surfaces later as "co-op randomly stops working".
+                if (_player2 == null) break;
+
+                if (AdoptPadButtons(actions) <= 0) continue;
+                if (DeadEssentialCount(actions) > 0) continue;
+
+                Log.LogInfo(
+                    "[Coop] player 2 has the pad's buttons now - jump, attack and dash included. "
+                    + "They were missing at spawn only because the game had not yet seen a "
+                    + "controller being used.");
+
+                _padAdoptLoop = null;
+                yield break;
+            }
+
+            var stillDead = new List<string>();
+
+            if (_player2 != null) CountDeviceBindings(actions, stillDead);
+
+            if (stillDead.Count > 0)
+            {
+                Log.LogWarning(
+                    $"[Coop] player 2 still has no pad control over {string.Join(", ", stillDead)} "
+                    + $"after {CoopRules.PadAdoptionWatchSeconds:0}s. Player 1 has no controller "
+                    + "binding for those actions either, so there was nothing to copy across - "
+                    + "THIS is the case where Options > Controller is the right place to look.");
+            }
+
+            _padAdoptLoop = null;
+        }
+
+        /// <summary>
+        /// How many essential actions player 2 still cannot drive from the pad.
+        /// </summary>
+        private static int DeadEssentialCount(PlayerActionSet actions)
+        {
+            var dead = new List<string>();
+            CountDeviceBindings(actions, dead);
+            return dead.Count;
+        }
+
+        private static bool HasDeviceBinding(PlayerAction action)
+        {
+            if (action.Bindings == null) return false;
+
+            foreach (var binding in action.Bindings)
+            {
+                if (binding is DeviceBindingSource) return true;
+            }
+
+            return false;
+        }
+
+        private static PlayerAction FindAction(PlayerActionSet set, string name)
+        {
+            foreach (var action in set.Actions)
+            {
+                if (action != null && action.Name == name) return action;
+            }
+
+            return null;
         }
 
         /// <summary>

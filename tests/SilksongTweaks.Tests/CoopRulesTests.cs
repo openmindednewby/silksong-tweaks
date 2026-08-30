@@ -288,4 +288,44 @@ public class CoopRulesTests
         Assert.Equal(0.5f, CoopRules.AccumulateNonGameplay(0.5f, true, 0f));
         Assert.Equal(0.5f, CoopRules.AccumulateNonGameplay(0.5f, true, -1f));
     }
+
+    [Fact]
+    public void A_player_2_who_already_has_every_pad_button_is_not_waited_for()
+    {
+        // The exit condition, and the common case once the pad has been used: nothing dead means
+        // nothing to adopt, so the loop must not run at all rather than run and find nothing.
+        Assert.False(CoopRules.ShouldKeepAdoptingPadButtons(0f, 0));
+    }
+
+    [Fact]
+    public void A_pad_that_has_not_been_touched_yet_is_worth_waiting_for()
+    {
+        // The whole reason this exists. At spawn, player 1 has no pad buttons either -- the game
+        // binds them only once a controller goes active -- so the first look finds nothing to
+        // copy and the fix arrives one button press later.
+        Assert.True(CoopRules.ShouldKeepAdoptingPadButtons(0f, 3));
+        Assert.True(CoopRules.ShouldKeepAdoptingPadButtons(29f, 1));
+    }
+
+    [Fact]
+    public void Waiting_stops_rather_than_polling_for_the_rest_of_the_session()
+    {
+        // Bounded on purpose. Past the window the remaining explanation is that player 1 has no
+        // controller binding for that action either, which no amount of waiting fixes -- and an
+        // endless poll would report that as "still waiting" forever.
+        Assert.False(CoopRules.ShouldKeepAdoptingPadButtons(
+            CoopRules.PadAdoptionWatchSeconds, 3));
+        Assert.False(CoopRules.ShouldKeepAdoptingPadButtons(
+            CoopRules.PadAdoptionWatchSeconds + 1f, 3));
+    }
+
+    [Fact]
+    public void The_wait_outlasts_a_player_reaching_for_the_controller()
+    {
+        // A window shorter than the reach is a fix that only works for someone already holding
+        // the pad, which is not who this fails for.
+        Assert.True(CoopRules.PadAdoptionWatchSeconds >= 10f);
+        Assert.True(CoopRules.PadAdoptionPollSeconds > 0f);
+        Assert.True(CoopRules.PadAdoptionPollSeconds < CoopRules.PadAdoptionWatchSeconds);
+    }
 }

@@ -19,6 +19,17 @@
   20-second **co-op probe** that samples the pad, the hero's input fields and player 2's position
   while someone holds the stick, and closes with a verdict naming the first dead layer (SUPPLY /
   DEMAND / PHYSICS / BODY) instead of a wall of green static checks.
+- **Co-op: player 2 can jump, attack and dash.** They could always walk, which is what made
+  this hard to see: movement is the only part of a pad the game binds unconditionally. Every
+  button — jump, attack, dash, cast, the lot — is bound by `MapControllerButtons`, and
+  `LoadSavedInputBindings` reaches that only `if (InputManager.ActiveDevice != null &&
+  ActiveDevice.IsAttached)`. Player 2's bindings are built the moment you click *Spawn* in a panel
+  you opened with the keyboard, so at that instant no controller had been *used* yet and the whole
+  button half was skipped. The bindings were never missing; they were never applied. Player 2 now
+  copies player 1's live pad bindings, and keeps trying for 30 seconds — because player 1 does not
+  have them either until the pad is first touched, so the fix lands on your next button press.
+  The old warning on this path advised rebinding in *Options > Controller*; that was a guess at a
+  cause, and the wrong one — it sent you to re-enter settings that were already correct.
 - **Co-op: a pad that is not attached no longer looks like two bugs.** Pointing `Player2Controller`
   at a missing pad correctly muted player 2, but the warning claimed *"Player 1 is unaffected"* —
   false in exactly that branch, because a player 2 who claims no device is what leaves every pad on

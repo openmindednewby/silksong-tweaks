@@ -332,6 +332,25 @@ namespace SilksongTweaks.Rules
         /// True when losing this action leaves player 2 unable to PLAY, as opposed to merely
         /// unable to open a menu.
         /// </summary>
+        /// <summary>How long to keep waiting for the pad's buttons to become copyable.</summary>
+        public const float PadAdoptionWatchSeconds = 30f;
+
+        public const float PadAdoptionPollSeconds = 0.5f;
+
+        /// <summary>
+        /// Whether it is still worth trying to give player 2 the pad's buttons.
+        ///
+        /// Bounded rather than endless because the two reasons this fails are different: the pad
+        /// has not been TOUCHED yet (fixed by the next press, well inside the window) or player 1
+        /// genuinely has no pad binding for that action (never fixed by waiting). An unbounded
+        /// loop would make those two look identical and would poll for the rest of the session.
+        /// </summary>
+        public static bool ShouldKeepAdoptingPadButtons(float elapsedSeconds, int deadEssentials)
+        {
+            if (deadEssentials <= 0) return false;
+            return elapsedSeconds < PadAdoptionWatchSeconds;
+        }
+
         public static bool IsEssentialAction(string actionName)
         {
             if (string.IsNullOrEmpty(actionName)) return false;
