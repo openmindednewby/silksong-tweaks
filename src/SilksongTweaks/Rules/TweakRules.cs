@@ -333,6 +333,25 @@ namespace SilksongTweaks.Rules
         /// unable to open a menu.
         /// </summary>
         /// <summary>
+        /// Whether player 2's input gate has to be re-opened this frame.
+        ///
+        /// Mirroring player 1 rather than forcing the gate open. The game closes acceptingInput
+        /// through nine paths and re-opens it through three, and all three run on
+        /// HeroController.instance -- which player 2 deliberately is not. Player 2 can therefore
+        /// be silenced by nine routes and revived by none, which is why opening the gate once at
+        /// spawn does not hold.
+        ///
+        /// Keyed on player 1 so the mirror stays honest in both directions: when the game takes
+        /// input away from player 1 for a cutscene, a pause or a room transition, this reopens
+        /// nothing and player 2 goes quiet with them. Forcing the gate unconditionally would let
+        /// player 2 run around during a cutscene.
+        /// </summary>
+        public static bool ShouldReopenInputGate(bool player1Accepting, bool player2Accepting)
+        {
+            return player1Accepting && !player2Accepting;
+        }
+
+        /// <summary>
         /// Whether player 2 must stop simulating THIS FRAME, ahead of being removed.
         ///
         /// Two separate questions, deliberately not merged. Leaving gameplay decides whether

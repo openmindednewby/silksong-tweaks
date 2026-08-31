@@ -96,6 +96,7 @@ namespace SilksongTweaks.Modules
         private Coroutine _probeLoop;
         private Coroutine _sceneWatch;
         private Coroutine _padAdoptLoop;
+        private int _gateReopens;
 
         /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
         private InputHandler _player2Input;
@@ -423,6 +424,10 @@ namespace SilksongTweaks.Modules
                 Plugin.Instance.StopCoroutine(_padAdoptLoop);
                 _padAdoptLoop = null;
             }
+
+            // So the next spawn reports its own first re-open rather than inheriting a count that
+            // makes the diagnostic line disappear for the rest of the session.
+            _gateReopens = 0;
 
             // _sceneWatch is deliberately NOT stopped here. Despawn is reachable FROM that
             // coroutine, and a coroutine that stops itself mid-body is the kind of thing that
@@ -1013,13 +1018,21 @@ namespace SilksongTweaks.Modules
         private IEnumerator SceneWatchdog()
         {
             var held = 0f;
+            var alive = 0f;
 
             while (_player2 != null)
             {
                 yield return null;
                 if (_player2 == null) break;
 
+                alive += Time.unscaledDeltaTime;
+
                 var nonGameplay = InNonGameplayScene();
+
+                // Only while the game is actually playing. Outside gameplay the gate is shut for
+                // reasons that apply to player 2 as much as to player 1, and a mirror that argued
+                // with a cutscene would be a worse bug than the one it fixes.
+                if (!nonGameplay) MaintainInputGate(alive);
 
                 // Before the grace period is spent, not after it. The grace is what stops a door
                 // deleting player 2 -- and it is also a full second in which player 2 keeps
@@ -1046,6 +1059,54 @@ namespace SilksongTweaks.Modules
             }
 
             _sceneWatch = null;
+        }
+
+        /// <summary>
+        /// Re-opens player 2's input gate whenever the game shuts it behind their back.
+        ///
+        /// Measured, not inferred. OpenInputGates verifies acceptingInput is TRUE one frame after
+        /// spawn -- it re-reads the field rather than trusting the call -- and the co-op probe
+        /// then read it as FALSE 0.3s later while the pad was delivering Left=1.00, Jump=1.00 and
+        /// Attack=1.00 into an action set the hero would not look at. So the gate was not failing
+        /// to open. It was being closed again, and nothing was ever going to re-open it: every
+        /// re-opener in the game (AcceptInput from GameManager and UIManager, UnPauseInput from
+        /// HeroController.UnPause) is invoked on HeroController.instance, which player 2
+        /// deliberately is not, while nine paths reach IgnoreInput.
+        ///
+        /// A hero the game does not know about needs its gate MAINTAINED, not set.
+        /// </summary>
+        private void MaintainInputGate(float aliveSeconds)
+        {
+            var hero2 = _player2 != null ? _player2.GetComponent<HeroController>() : null;
+            if (hero2 == null || !hero2.enabled) return;
+
+            var hero1 = HeroController.UnsafeInstance;
+            if (hero1 == null) return;
+
+            var player1Accepting = (bool)_acceptingInputField.GetValue(hero1);
+            var player2Accepting = (bool)_acceptingInputField.GetValue(hero2);
+
+            if (!CoopRules.ShouldReopenInputGate(player1Accepting, player2Accepting)) return;
+
+            _acceptInput.Invoke(hero2, null);
+
+            // Re-read. AcceptInput returns silently through three guard clauses, so having called
+            // it is not evidence that anything changed -- and a count of attempts logged as a
+            // count of successes is how the last version of this claimed to work while player 2
+            // stood still.
+            if (!(bool)_acceptingInputField.GetValue(hero2)) return;
+
+            _gateReopens++;
+
+            // Once, not every frame. The first time carries the diagnosis; the rest are noise.
+            if (_gateReopens > 1) return;
+
+            Log.LogInfo(
+                $"[Coop] player 2's input gate was shut by the game {aliveSeconds:0.00}s after "
+                + "spawn, and has been re-opened. It now mirrors player 1 for as long as player 2 "
+                + "exists: the game re-opens that gate only on HeroController.instance, which "
+                + "player 2 is not, so setting it once at spawn could never survive the first "
+                + "thing that closed it.");
         }
 
         /// <summary>

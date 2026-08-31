@@ -30,6 +30,15 @@
   have them either until the pad is first touched, so the fix lands on your next button press.
   The old warning on this path advised rebinding in *Options > Controller*; that was a guess at a
   cause, and the wrong one — it sent you to re-enter settings that were already correct.
+- **Co-op: player 2 stays controllable.** Opening player 2's input gate once at spawn never held.
+  The gate is verified open one frame after spawn and read shut a fraction of a second later, with
+  the pad still delivering `Left=1.00 Jump=1.00 Attack=1.00` into an action set the hero would not
+  look at. The asymmetry is the bug: nine paths in the game reach `IgnoreInput`, and all three that
+  re-open the gate -- `AcceptInput` from `GameManager` and `UIManager`, `UnPauseInput` from
+  `HeroController.UnPause` -- run on `HeroController.instance`, which player 2 deliberately is not.
+  Player 2 could be silenced by nine routes and revived by none. The gate is now *mirrored* from
+  player 1 every frame instead of set once, so it also closes with player 1 for cutscenes, pauses
+  and room transitions rather than leaving a second Hornet loose in them.
 - **Co-op: quitting no longer throws.** Leaving gameplay removes player 2, but that removal is
   graced by a second so a door between two rooms cannot delete them -- and that same second was a
   second of player 2 running `FixedUpdate` through a scene whose managers had already been

@@ -356,4 +356,35 @@ public class CoopRulesTests
         Assert.False(CoopRules.ShouldStopSimulating(nonGameplay: false, managersGone: false));
         Assert.False(CoopRules.ShouldStopSimulating(nonGameplay: false, managersGone: true));
     }
+
+    [Fact]
+    public void A_gate_the_game_shut_behind_player_2_is_re_opened()
+    {
+        // The bug. Nine paths reach IgnoreInput; all three re-openers run on
+        // HeroController.instance, which player 2 is not. Measured: the gate verified open one
+        // frame after spawn, and read shut 0.3s later with the pad still delivering input.
+        Assert.True(CoopRules.ShouldReopenInputGate(
+            player1Accepting: true, player2Accepting: false));
+    }
+
+    [Fact]
+    public void Player_2_goes_quiet_with_player_1_during_a_cutscene()
+    {
+        // Why this mirrors instead of forcing. When the game takes input away from player 1 for a
+        // cutscene, a pause or a room transition, player 2 must lose it too -- a gate forced open
+        // unconditionally is a second Hornet running around during a cutscene.
+        Assert.False(CoopRules.ShouldReopenInputGate(
+            player1Accepting: false, player2Accepting: false));
+    }
+
+    [Fact]
+    public void An_already_open_gate_is_left_alone()
+    {
+        // The common case, every frame. Re-invoking AcceptInput on a hero that already accepts
+        // input buys nothing and costs a reflection call per frame.
+        Assert.False(CoopRules.ShouldReopenInputGate(
+            player1Accepting: true, player2Accepting: true));
+        Assert.False(CoopRules.ShouldReopenInputGate(
+            player1Accepting: false, player2Accepting: true));
+    }
 }
