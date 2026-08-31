@@ -39,6 +39,17 @@
   Player 2 could be silenced by nine routes and revived by none. The gate is now *mirrored* from
   player 1 every frame instead of set once, so it also closes with player 1 for cutscenes, pauses
   and room transitions rather than leaving a second Hornet loose in them.
+- **Co-op: player 2 is animated again.** They moved correctly while frozen in one animation,
+  because `HeroAnimationController.Update` skips its *entire* body unless `controlEnabled` is set
+  and `waitingToEnter` is clear -- so the animator was simply never being driven, and the sprite
+  held whichever clip it was last playing. This is the third *inherited latch* after
+  `acceptingInput` and `controlReqlinquished`: player 2 copies player 1's value at the instant of
+  cloning and everything that would clear it runs on `HeroController.instance`. All three now
+  mirror player 1 every frame, independently -- previously the control latch was mirrored only on
+  a frame where the input gate also needed reopening, which was correct by luck rather than by
+  construction. Note what this was *not*: the animation path never reads `HeroController.instance`
+  at all, and resolves its hero with `GetComponent`, so player 2's animator was correctly wired
+  from the start. The wiring was never the problem; the gate was.
 - **Co-op: the two Hornets no longer shove each other.** `Instantiate` clones the hero complete
   with its colliders and `Rigidbody2D`, and nothing in a game that has only ever had one hero
   arranges for a second one to be intangible to the first. Two dynamic bodies on the same layer

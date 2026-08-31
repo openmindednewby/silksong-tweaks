@@ -64,6 +64,9 @@ namespace SilksongTweaks.Modules
         private FieldInfo _attackCooldown;
         private FieldInfo _dashCooldown;
         private FieldInfo _airDashed;
+        private FieldInfo _animControlEnabled;
+        private FieldInfo _animWaitingToEnter;
+        private FieldInfo _animActorState;
         private FieldInfo _isGameplayScene;
         private MethodInfo _isInputBlocked;
         private bool _resolved;
@@ -149,6 +152,7 @@ namespace SilksongTweaks.Modules
                     + $"gameplay={Flag(_isGameplayScene, hero2)} "
                     + $"blocked={Blocked(hero2)} "
                     + $"| {AttackGates(hero2)} "
+                    + $"| {AnimationGates(hero2)} "
                     + $"| hero move={ReadFloat(_moveInput, hero2):0.00} "
                     + $"vert={ReadFloat(_verticalInput, hero2):0.00} "
                     + $"| stepped={moved:0.00} p1stepped={p1Moved:0.00} gap={gap:0.0}";
@@ -240,6 +244,12 @@ namespace SilksongTweaks.Modules
             // different gates -- LookForInput checks none of what CanAttackAction checks -- which
             // is how player 2 ends up walking normally and never swinging. Missing ones print '?'
             // rather than switching the probe off: a half-readable diagnostic still names a layer.
+            var anim = typeof(HeroAnimationController);
+            _animControlEnabled = AccessTools.DeclaredField(
+                anim, "<controlEnabled>k__BackingField");
+            _animWaitingToEnter = AccessTools.DeclaredField(anim, "waitingToEnter");
+            _animActorState = AccessTools.DeclaredField(anim, "<actorState>k__BackingField");
+
             _cState = AccessTools.DeclaredField(hero, "cState");
             _relinquished = AccessTools.DeclaredField(hero, "controlReqlinquished");
             _heroState = AccessTools.DeclaredField(hero, "hero_state");
@@ -334,6 +344,19 @@ namespace SilksongTweaks.Modules
                 + $"relinq={Bit(_relinquished, hero)} state={Num(_heroState, hero)} "
                 + $"atkCd={Num(_attackCooldown, hero)} dashCd={Num(_dashCooldown, hero)} "
                 + $"airDashed={Bit(_airDashed, hero)}";
+        }
+
+        /// <summary>
+        /// The two flags that gate HeroAnimationController::Update, plus what it thinks it is
+        /// playing. An animator that is never updated reports a state that never changes.
+        /// </summary>
+        private string AnimationGates(HeroController hero)
+        {
+            var anim = hero != null ? hero.GetComponent<HeroAnimationController>() : null;
+
+            return $"animOn={Bit(_animControlEnabled, anim)} "
+                + $"animWait={Bit(_animWaitingToEnter, anim)} "
+                + $"animState={Num(_animActorState, anim)}";
         }
 
         private static string Bit(FieldInfo field, object target)

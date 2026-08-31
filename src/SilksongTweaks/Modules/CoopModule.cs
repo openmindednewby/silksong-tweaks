@@ -100,6 +100,9 @@ namespace SilksongTweaks.Modules
         private int _latchClears;
         private int _leashClamps;
         private int _collisionPairs;
+        private int _animGateFixes;
+        private FieldInfo _animControlEnabled;
+        private FieldInfo _animWaitingToEnter;
         private FieldInfo _relinquishedField;
 
         /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
@@ -194,6 +197,18 @@ namespace SilksongTweaks.Modules
             // Resolved leniently, unlike the gate above: this is a repair for a latch that may or
             // may not be the one sticking, and a rename of it must not be able to fail a spawn.
             _relinquishedField = AccessTools.DeclaredField(type, "controlReqlinquished");
+
+            // The two flags that gate the ENTIRE animation update, read out of
+            // HeroAnimationController::Update:
+            //
+            //     if (controlEnabled && !waitingToEnter) UpdateAnimation();
+            //
+            // controlEnabled is an auto-property with no IL callers of its setter, so the backing
+            // field is the storage rather than a shortcut past behaviour.
+            var anim = typeof(HeroAnimationController);
+            _animControlEnabled = AccessTools.DeclaredField(
+                anim, "<controlEnabled>k__BackingField");
+            _animWaitingToEnter = AccessTools.DeclaredField(anim, "waitingToEnter");
 
             _isGameplaySceneField = AccessTools.DeclaredField(
                 type, HookTargets.HeroControllerIsGameplayScene.Member);
@@ -440,6 +455,7 @@ namespace SilksongTweaks.Modules
             _gateReopens = 0;
             _leashClamps = 0;
             _collisionPairs = 0;
+            _animGateFixes = 0;
 
             // _sceneWatch is deliberately NOT stopped here. Despawn is reachable FROM that
             // coroutine, and a coroutine that stops itself mid-body is the kind of thing that
@@ -1095,6 +1111,13 @@ namespace SilksongTweaks.Modules
             var hero1 = HeroController.UnsafeInstance;
             if (hero1 == null) return;
 
+            // Each of these mirrors an INDEPENDENT latch, so each is checked on its own every
+            // frame. They used to hang off the input gate's own branch, which meant the control
+            // latch was mirrored once ever, on whichever frame the input gate happened to need
+            // reopening -- correct only by luck, and only because that latch was stuck at spawn.
+            MirrorControlLatch(hero1, hero2);
+            MirrorAnimationGates(hero1, hero2);
+
             var player1Accepting = (bool)_acceptingInputField.GetValue(hero1);
             var player2Accepting = (bool)_acceptingInputField.GetValue(hero2);
 
@@ -1113,14 +1136,76 @@ namespace SilksongTweaks.Modules
             // Once, not every frame. The first time carries the diagnosis; the rest are noise.
             if (_gateReopens > 1) return;
 
-            MirrorControlLatch(hero1, hero2);
-
             Log.LogInfo(
                 $"[Coop] player 2's input gate was shut by the game {aliveSeconds:0.00}s after "
                 + "spawn, and has been re-opened. It now mirrors player 1 for as long as player 2 "
                 + "exists: the game re-opens that gate only on HeroController.instance, which "
                 + "player 2 is not, so setting it once at spawn could never survive the first "
                 + "thing that closed it.");
+        }
+
+        /// <summary>
+        /// Mirrors the two flags that decide whether player 2 is animated at all.
+        ///
+        /// HeroAnimationController::Update reduces to:
+        ///
+        ///     if (controlEnabled AND NOT waitingToEnter) UpdateAnimation();
+        ///     else                                       (only tracks which way we face)
+        ///
+        /// so either flag being wrong stops the animator being driven entirely, and the sprite
+        /// holds whichever clip it was last playing. That is the "player 2 is stuck in the walk
+        /// animation" report: not a missing animation, an animator nobody is updating.
+        ///
+        /// This is the THIRD inherited latch, after acceptingInput and controlReqlinquished, and
+        /// it fails for the same reason: player 2 copies player 1's value at the instant of
+        /// cloning, and everything that would clear it runs on HeroController.instance.
+        ///
+        /// Worth being precise about what this is NOT: the animation path never reads
+        /// HeroController.instance at all -- xref finds zero callers -- and HeroAnimationController
+        /// resolves its hero with GetComponent in Awake, so player 2's animator was correctly
+        /// wired to player 2 from the start. The wiring was never the problem; the gate was.
+        /// </summary>
+        private void MirrorAnimationGates(HeroController hero1, HeroController hero2)
+        {
+            if (_animControlEnabled == null || _animWaitingToEnter == null) return;
+
+            var anim1 = hero1.GetComponent<HeroAnimationController>();
+            var anim2 = hero2.GetComponent<HeroAnimationController>();
+            if (anim1 == null || anim2 == null) return;
+
+            var fixedSomething = false;
+
+            // The same predicate as the input gate, deliberately reused: player 1 has it, player 2
+            // does not, so player 2 gets it -- and when the game takes it from player 1 for a
+            // cutscene, this reopens nothing.
+            if (CoopRules.ShouldReopenInputGate(
+                    (bool)_animControlEnabled.GetValue(anim1),
+                    (bool)_animControlEnabled.GetValue(anim2)))
+            {
+                _animControlEnabled.SetValue(anim2, true);
+                fixedSomething = true;
+            }
+
+            // Inverted, because this flag reads the other way round: waiting is the SHUT state.
+            if (CoopRules.ShouldReopenInputGate(
+                    !(bool)_animWaitingToEnter.GetValue(anim1),
+                    !(bool)_animWaitingToEnter.GetValue(anim2)))
+            {
+                _animWaitingToEnter.SetValue(anim2, false);
+                fixedSomething = true;
+            }
+
+            if (!fixedSomething) return;
+
+            _animGateFixes++;
+
+            if (_animGateFixes > 1) return;
+
+            Log.LogInfo(
+                "[Coop] player 2's animator was not being updated at all - HeroAnimationController "
+                + "skips its entire update unless controlEnabled is set and waitingToEnter is "
+                + "clear, which is why they were frozen in one animation while moving correctly. "
+                + "Both now mirror player 1.");
         }
 
         /// <summary>
