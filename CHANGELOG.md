@@ -39,6 +39,20 @@
   Player 2 could be silenced by nine routes and revived by none. The gate is now *mirrored* from
   player 1 every frame instead of set once, so it also closes with player 1 for cutscenes, pauses
   and room transitions rather than leaving a second Hornet loose in them.
+- **Co-op: the two Hornets no longer shove each other.** `Instantiate` clones the hero complete
+  with its colliders and `Rigidbody2D`, and nothing in a game that has only ever had one hero
+  arranges for a second one to be intangible to the first. Two dynamic bodies on the same layer
+  push each other, and in a corridor one wedges the other against the terrain -- which is why the
+  player who got stuck kept changing. Applied per collider *pair* rather than by editing the layer
+  collision matrix, which is global and shared with every enemy and hazard in the scene, and
+  re-applied twice a second because `Physics2D.IgnoreCollision` is forgotten whenever either
+  collider is disabled and re-enabled -- which Hornet does on every dash and hazard respawn.
+- **Co-op: the leash now says when it engages, and what it really is.** Its setting promises to
+  keep player 2 on screen, but it anchors on player 1, so it is a *tether between the two Hornets*:
+  while it holds, player 2 stops dead with the stick still pushed. It now logs the first time it
+  engages, with the offsets and limits, and the co-op probe samples player 1's step distance and
+  the gap between the two heroes on the same tick as player 2's -- so "player 2 travels less
+  distance" is a number to compare rather than an impression to argue about.
 - **Co-op: player 2 can attack.** The same asymmetry as the input gate, one layer down.
   `controlReqlinquished` makes `CanAttackAction` refuse every swing, and `LookForInput` -- which
   drives movement -- never consults it, so a player 2 who inherited that latch from player 1 at

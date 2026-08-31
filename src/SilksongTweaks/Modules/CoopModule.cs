@@ -98,6 +98,8 @@ namespace SilksongTweaks.Modules
         private Coroutine _padAdoptLoop;
         private int _gateReopens;
         private int _latchClears;
+        private int _leashClamps;
+        private int _collisionPairs;
         private FieldInfo _relinquishedField;
 
         /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
@@ -330,6 +332,8 @@ namespace SilksongTweaks.Modules
             _player2.transform.position =
                 player1.transform.position + new Vector3(CoopRules.SpawnOffsetX, 0f, 0f);
 
+            IgnoreHeroCollisions();
+
             AttachOwnInput();
 
             // After the input is attached, before the leash, so the log reads in the order the
@@ -434,6 +438,8 @@ namespace SilksongTweaks.Modules
             // So the next spawn reports its own first re-open rather than inheriting a count that
             // makes the diagnostic line disappear for the rest of the session.
             _gateReopens = 0;
+            _leashClamps = 0;
+            _collisionPairs = 0;
 
             // _sceneWatch is deliberately NOT stopped here. Despawn is reachable FROM that
             // coroutine, and a coroutine that stops itself mid-body is the kind of thing that
@@ -1207,13 +1213,74 @@ namespace SilksongTweaks.Modules
         /// for nothing. It ends by itself when player 2 is gone, including when whatever
         /// destroyed them was not us.
         /// </summary>
+        /// <summary>
+        /// Stops the two Hornets shoving each other around.
+        ///
+        /// Instantiate clones the whole hero, colliders and Rigidbody2D included, and nothing in
+        /// the game has ever had to consider a second one. Two dynamic bodies on the same layer
+        /// push each other, and in a corridor one wedges the other against the terrain -- which
+        /// presents as "one of them gets stuck", with the victim alternating, because which body
+        /// loses the argument depends only on which way each happened to be moving.
+        ///
+        /// Per collider PAIR rather than by editing the layer collision matrix. That matrix is
+        /// global and shared with every enemy, hazard and piece of terrain in the game; a co-op
+        /// toggle may not quietly change the physics of the whole scene to accommodate its clone.
+        /// </summary>
+        private void IgnoreHeroCollisions()
+        {
+            var player1 = HeroController.UnsafeInstance;
+            if (player1 == null || _player2 == null) return;
+
+            var mine = player1.GetComponentsInChildren<Collider2D>(true);
+            var theirs = _player2.GetComponentsInChildren<Collider2D>(true);
+            var pairs = 0;
+
+            foreach (var one in mine)
+            {
+                if (one == null) continue;
+
+                foreach (var two in theirs)
+                {
+                    if (two == null) continue;
+
+                    Physics2D.IgnoreCollision(one, two, true);
+                    pairs++;
+                }
+            }
+
+            // Only when the count CHANGES. Re-applying is the point, but re-announcing it twice a
+            // second would bury every other line in the log under a fact that never varies.
+            if (_collisionPairs == pairs) return;
+
+            _collisionPairs = pairs;
+
+            Log.LogInfo(
+                $"[Coop] the two Hornets now pass through each other ({pairs} collider pairs). "
+                + "Without this they shove one another, and in a corridor one wedges the other "
+                + "against the terrain.");
+        }
+
         private IEnumerator LeashLoop()
         {
+            var sinceRefresh = 0f;
+
             while (_player2 != null)
             {
                 yield return null;
 
                 if (_player2 == null) break;
+
+                // Outside the leash check on purpose: two heroes must not collide whether or not
+                // player 2 is being kept on screen. Tying a physics fix to a camera option is how
+                // a fix disappears the first time someone turns the camera option off.
+                sinceRefresh += Time.unscaledDeltaTime;
+
+                if (CoopRules.ShouldRefreshCollisionIgnores(sinceRefresh))
+                {
+                    sinceRefresh = 0f;
+                    IgnoreHeroCollisions();
+                }
+
                 if (!IsOn || !_leash.Value) continue;
 
                 var player1 = HeroController.instance;
@@ -1239,6 +1306,19 @@ namespace SilksongTweaks.Modules
                     CoopRules.ClampOffset(offset.x, limitX),
                     CoopRules.ClampOffset(offset.y, limitY),
                     offset.z);
+
+                _leashClamps++;
+
+                // Once. This exists to answer one question -- does the leash ever engage during
+                // normal play -- and the answer is worthless if it arrives sixty times a second.
+                if (_leashClamps > 1) continue;
+
+                Log.LogInfo(
+                    $"[Coop] the leash engaged for the first time at {offset.x:0.0} across and "
+                    + $"{offset.y:0.0} up from player 1 (limits {limitX:0.0} / {limitY:0.0}). "
+                    + "Note it anchors on PLAYER 1, not the camera, so it is really a tether "
+                    + "between the two Hornets: while it holds, player 2 stops dead with the "
+                    + "stick still pushed. If player 2 feels short of distance, this is why.");
             }
 
             _leashLoop = null;

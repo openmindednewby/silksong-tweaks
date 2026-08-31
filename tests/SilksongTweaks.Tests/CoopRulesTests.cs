@@ -387,4 +387,36 @@ public class CoopRulesTests
         Assert.False(CoopRules.ShouldReopenInputGate(
             player1Accepting: false, player2Accepting: true));
     }
+
+    [Fact]
+    public void The_two_heroes_are_told_again_to_ignore_each_other()
+    {
+        // The whole point of the rule. Physics2D.IgnoreCollision is per collider PAIR and is
+        // forgotten when either collider is disabled and re-enabled, which Hornet does on every
+        // dash and hazard respawn -- so setting it once at spawn is correct for a few seconds and
+        // silently gone afterwards.
+        Assert.True(CoopRules.ShouldRefreshCollisionIgnores(
+            CoopRules.CollisionRefreshSeconds));
+        Assert.True(CoopRules.ShouldRefreshCollisionIgnores(
+            CoopRules.CollisionRefreshSeconds * 2f));
+    }
+
+    [Fact]
+    public void The_exemption_is_not_re_applied_every_single_frame()
+    {
+        // Two GetComponentsInChildren walks and a nested loop, sixty times a second, to re-assert
+        // something that changes a handful of times a minute.
+        Assert.False(CoopRules.ShouldRefreshCollisionIgnores(0f));
+        Assert.False(CoopRules.ShouldRefreshCollisionIgnores(
+            CoopRules.CollisionRefreshSeconds / 2f));
+    }
+
+    [Fact]
+    public void The_refresh_is_faster_than_a_player_can_wedge_themselves()
+    {
+        // A cadence measured in seconds would leave a window in which the two Hornets shove each
+        // other, which is the bug this exists to close.
+        Assert.True(CoopRules.CollisionRefreshSeconds > 0f);
+        Assert.True(CoopRules.CollisionRefreshSeconds <= 1f);
+    }
 }

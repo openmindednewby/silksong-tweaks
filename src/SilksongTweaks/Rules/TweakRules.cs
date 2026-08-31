@@ -248,6 +248,23 @@ namespace SilksongTweaks.Rules
         /// A zero-width leash would pin player 2 exactly on player 1 and read as "player 2 is
         /// stuck inside me", which looks like a spawn bug rather than a boundary.
         /// </summary>
+        /// <summary>How often the two heroes are told again to ignore each other.</summary>
+        public const float CollisionRefreshSeconds = 0.5f;
+
+        /// <summary>
+        /// Whether the collision exemption between the two heroes is due to be re-applied.
+        ///
+        /// Re-applied rather than set once, because Physics2D.IgnoreCollision is stored per
+        /// COLLIDER PAIR and is forgotten the moment either collider is disabled and re-enabled.
+        /// Hornet does exactly that during dashes, hazard respawns and transitions -- so a
+        /// one-shot call is the same defect as opening the input gate once at spawn: correct at
+        /// the instant it runs, and quietly gone by the time it matters.
+        /// </summary>
+        public static bool ShouldRefreshCollisionIgnores(float secondsSinceLast)
+        {
+            return secondsSinceLast >= CollisionRefreshSeconds;
+        }
+
         public const float MinLeashLimit = 1f;
 
         /// <summary>

@@ -100,6 +100,7 @@ namespace SilksongTweaks.Modules
             var sinceHeartbeat = HeartbeatSeconds;
             var previousLine = string.Empty;
             var previousPos = player2.transform.position;
+            var previousP1 = previousPos;
 
             while (elapsed < WatchSeconds)
             {
@@ -120,6 +121,21 @@ namespace SilksongTweaks.Modules
                 var moved = Vector3.Distance(player2.transform.position, previousPos);
                 previousPos = player2.transform.position;
 
+                // Player 1 measured at the SAME instants, because "player 2 travels less
+                // distance" is a comparison and there was nothing here to compare against. Same
+                // tick, so the two numbers need no assumption about frame rate to be read
+                // side by side.
+                var hero1 = HeroController.UnsafeInstance;
+                var p1Moved = 0f;
+                var gap = 0f;
+
+                if (hero1 != null)
+                {
+                    p1Moved = Vector3.Distance(hero1.transform.position, previousP1);
+                    previousP1 = hero1.transform.position;
+                    gap = hero1.transform.position.x - player2.transform.position.x;
+                }
+
                 if (pad.Peak >= AxisDeadZone) padSeen = true;
                 if (Mathf.Abs(ReadFloat(_moveInput, hero2)) >= AxisDeadZone) demandSeen = true;
                 if (moved >= MovedEpsilon) movedSeen = true;
@@ -135,7 +151,7 @@ namespace SilksongTweaks.Modules
                     + $"| {AttackGates(hero2)} "
                     + $"| hero move={ReadFloat(_moveInput, hero2):0.00} "
                     + $"vert={ReadFloat(_verticalInput, hero2):0.00} "
-                    + $"| stepped={moved:0.00}";
+                    + $"| stepped={moved:0.00} p1stepped={p1Moved:0.00} gap={gap:0.0}";
 
                 if (line == previousLine && sinceHeartbeat < HeartbeatSeconds) continue;
 
