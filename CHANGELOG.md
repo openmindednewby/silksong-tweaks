@@ -50,6 +50,16 @@
   construction. Note what this was *not*: the animation path never reads `HeroController.instance`
   at all, and resolves its hero with `GetComponent`, so player 2's animator was correctly wired
   from the start. The wiring was never the problem; the gate was.
+- **Co-op: the leash no longer makes player 2 stick.** Player 2's dash looked short and they
+  "stuck" when the two walked apart. Neither was a movement defect: measured side by side at the
+  same instants, player 2 travels *exactly* as far per sample as player 1 (`stepped=2.06
+  p1stepped=2.06`, four consecutive samples) — they are not slower, they are tethered. The leash
+  re-writes player 2's position every frame while they are past the limit, but it left the
+  rigidbody alone, so a dash kept applying velocity outward while the clamp yanked the position
+  back sixty times a second. The hero was fighting itself: it read as *stuck* rather than
+  *stopped*, and the rest of the dash was spent going nowhere. The leash now also cancels the
+  velocity component heading further out — and only that one, because a dash back towards player 1
+  has to keep working or the boundary becomes a trap instead of a wall.
 - **Co-op: the two Hornets no longer shove each other.** `Instantiate` clones the hero complete
   with its colliders and `Rigidbody2D`, and nothing in a game that has only ever had one hero
   arranges for a second one to be intangible to the first. Two dynamic bodies on the same layer

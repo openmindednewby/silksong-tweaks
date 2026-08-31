@@ -92,6 +92,13 @@ namespace SilksongTweaks.Modules
         private MethodInfo _setActionSetDevice;
 
         private GameObject _player2;
+
+        /// <summary>
+        /// Player 2's Rigidbody2D, resolved lazily by the leash rather than at spawn: the
+        /// spawn runs inside the singleton adoption window, and nothing that is not required
+        /// to be in there goes in there.
+        /// </summary>
+        private Rigidbody2D _player2Body;
         private Coroutine _leashLoop;
         private Coroutine _probeLoop;
         private Coroutine _sceneWatch;
@@ -465,6 +472,7 @@ namespace SilksongTweaks.Modules
 
             Object.Destroy(_player2);
             _player2 = null;
+            _player2Body = null;
             Log.LogInfo("[Coop] player 2 removed.");
         }
 
@@ -1391,6 +1399,22 @@ namespace SilksongTweaks.Modules
                     CoopRules.ClampOffset(offset.x, limitX),
                     CoopRules.ClampOffset(offset.y, limitY),
                     offset.z);
+
+                // Clamping the position alone left the hero fighting itself. The dash kept
+                // applying velocity outward while the line above yanked the position back, every
+                // frame, so player 2 read as STUCK at the boundary rather than stopped at it --
+                // and the remainder of the dash was spent going nowhere, which is what "player
+                // 2's dash is short" actually was. Only the outward component is cancelled;
+                // dashing back towards player 1 has to keep working or the wall becomes a trap.
+                if (_player2Body == null) _player2Body = _player2.GetComponent<Rigidbody2D>();
+
+                if (_player2Body != null)
+                {
+                    var velocity = _player2Body.linearVelocity;
+                    _player2Body.linearVelocity = new Vector2(
+                        CoopRules.ClampVelocity(offset.x, velocity.x, limitX),
+                        CoopRules.ClampVelocity(offset.y, velocity.y, limitY));
+                }
 
                 _leashClamps++;
 

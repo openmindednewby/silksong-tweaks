@@ -473,6 +473,28 @@ namespace SilksongTweaks.Rules
             return offset;
         }
 
+        /// <summary>
+        /// Player 2's velocity on one axis, with the component driving them FURTHER out
+        /// cancelled once they are past the leash.
+        ///
+        /// Clamping the position alone was not enough. The position is re-written every frame
+        /// while player 2 is outside, but the dash kept applying its own velocity outward, so the
+        /// two fought each other sixty times a second: player 2 read as STUCK at the boundary
+        /// rather than stopped at it, and the rest of the dash was spent going nowhere.
+        ///
+        /// Asymmetric on purpose. Velocity heading BACK towards player 1 is never touched, or the
+        /// boundary would become a trap that player 2 could not dash out of. For the same reason
+        /// this only acts where <see cref="IsOutside"/> says the position clamp acts: a velocity
+        /// clamp with a wider reach than the position clamp is silent drag with no visible cause.
+        /// </summary>
+        public static float ClampVelocity(float offset, float velocity, float limit)
+        {
+            if (limit <= 0f) return velocity;
+            if (offset > limit && velocity > 0f) return 0f;
+            if (offset < -limit && velocity < 0f) return 0f;
+            return velocity;
+        }
+
         /// <summary>True when the clamp would actually move player 2 — i.e. they hit the wall.</summary>
         public static bool IsOutside(float offset, float limit)
         {

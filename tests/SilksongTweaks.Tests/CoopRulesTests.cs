@@ -419,4 +419,62 @@ public class CoopRulesTests
         Assert.True(CoopRules.CollisionRefreshSeconds > 0f);
         Assert.True(CoopRules.CollisionRefreshSeconds <= 1f);
     }
+
+    [Theory]
+    [InlineData(0f, 5f)]
+    [InlineData(5f, 5f)]
+    [InlineData(-5f, -5f)]
+    [InlineData(9.9f, 5f)]
+    public void Inside_the_leash_the_velocity_is_never_touched(float offset, float velocity)
+    {
+        // The clamp exists for the boundary. A rule that trimmed velocity anywhere else would
+        // be a movement nerf wearing a leash's clothes.
+        Assert.Equal(velocity, CoopRules.ClampVelocity(offset, velocity, 10f), Tolerance);
+    }
+
+    [Theory]
+    [InlineData(10.5f, 7f)]
+    [InlineData(-10.5f, -7f)]
+    public void Pushing_further_out_at_the_wall_is_cancelled(float offset, float velocity)
+    {
+        // Position was already being pinned every frame. Leaving the velocity alone meant the
+        // dash kept pushing while the clamp kept yanking back -- the hero fighting itself, which
+        // is what read as "player 2 sticks" rather than "player 2 stops".
+        Assert.Equal(0f, CoopRules.ClampVelocity(offset, velocity, 10f), Tolerance);
+    }
+
+    [Theory]
+    [InlineData(10.5f, -7f)]
+    [InlineData(-10.5f, 7f)]
+    public void Travelling_back_towards_player_1_is_never_cancelled(float offset, float velocity)
+    {
+        // The failure mode this guards: zeroing the whole axis at the wall would also kill the
+        // dash that gets player 2 UNSTUCK, so the boundary would become a trap instead of a wall.
+        Assert.Equal(velocity, CoopRules.ClampVelocity(offset, velocity, 10f), Tolerance);
+    }
+
+    [Fact]
+    public void A_degenerate_limit_leaves_the_velocity_alone()
+    {
+        // IsOutside already refuses to fire on a non-positive limit, so the two must agree:
+        // a limit that never clamps a position must never clamp a velocity either.
+        Assert.Equal(7f, CoopRules.ClampVelocity(99f, 7f, 0f), Tolerance);
+        Assert.Equal(7f, CoopRules.ClampVelocity(99f, 7f, -1f), Tolerance);
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(5f)]
+    [InlineData(-5f)]
+    [InlineData(10f)]
+    public void The_velocity_clamp_only_acts_where_the_position_clamp_acts(float offset)
+    {
+        // These two are applied on the same frame from the same offset. If they ever disagreed
+        // about where the wall is, player 2 would lose speed at a boundary that did not move
+        // them -- a silent drag with no visible cause.
+        if (CoopRules.IsOutside(offset, 10f)) return;
+
+        Assert.Equal(4f, CoopRules.ClampVelocity(offset, 4f, 10f), Tolerance);
+        Assert.Equal(-4f, CoopRules.ClampVelocity(offset, -4f, 10f), Tolerance);
+    }
 }
