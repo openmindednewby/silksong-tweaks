@@ -56,6 +56,14 @@ namespace SilksongTweaks.Modules
         private FieldInfo _moveInput;
         private FieldInfo _verticalInput;
         private FieldInfo _acceptingInput;
+        private FieldInfo _cState;
+        private FieldInfo _stateAttacking;
+        private FieldInfo _stateDashing;
+        private FieldInfo _relinquished;
+        private FieldInfo _heroState;
+        private FieldInfo _attackCooldown;
+        private FieldInfo _dashCooldown;
+        private FieldInfo _airDashed;
         private FieldInfo _isGameplayScene;
         private MethodInfo _isInputBlocked;
         private bool _resolved;
@@ -124,6 +132,7 @@ namespace SilksongTweaks.Modules
                     + $"| gates accept={Flag(_acceptingInput, hero2)} "
                     + $"gameplay={Flag(_isGameplayScene, hero2)} "
                     + $"blocked={Blocked(hero2)} "
+                    + $"| {AttackGates(hero2)} "
                     + $"| hero move={ReadFloat(_moveInput, hero2):0.00} "
                     + $"vert={ReadFloat(_verticalInput, hero2):0.00} "
                     + $"| stepped={moved:0.00}";
@@ -211,6 +220,25 @@ namespace SilksongTweaks.Modules
             _isInputBlocked = AccessTools.Method(
                 hero, HookTargets.HeroControllerIsInputBlocked.Member);
 
+            // The attack/dash gates, resolved LENIENTLY. Movement and attack are read through
+            // different gates -- LookForInput checks none of what CanAttackAction checks -- which
+            // is how player 2 ends up walking normally and never swinging. Missing ones print '?'
+            // rather than switching the probe off: a half-readable diagnostic still names a layer.
+            _cState = AccessTools.DeclaredField(hero, "cState");
+            _relinquished = AccessTools.DeclaredField(hero, "controlReqlinquished");
+            _heroState = AccessTools.DeclaredField(hero, "hero_state");
+            _attackCooldown = AccessTools.DeclaredField(hero, "attack_cooldown");
+            _dashCooldown = AccessTools.DeclaredField(hero, "dashCooldownTimer");
+            _airDashed = AccessTools.DeclaredField(hero, "airDashed");
+
+            var states = _cState != null ? _cState.FieldType : null;
+
+            if (states != null)
+            {
+                _stateAttacking = AccessTools.DeclaredField(states, "attacking");
+                _stateDashing = AccessTools.DeclaredField(states, "dashing");
+            }
+
             _usable = _moveInput != null && _verticalInput != null && _acceptingInput != null
                 && _isGameplayScene != null && _isInputBlocked != null;
 
@@ -272,6 +300,38 @@ namespace SilksongTweaks.Modules
         {
             var value = field.GetValue(hero);
             return value is float number ? number : 0f;
+        }
+
+        /// <summary>
+        /// The gates CanAttackAction and CanDash read, which movement does not.
+        ///
+        /// Every one of these is inherited by player 2 from the live hero they were cloned from,
+        /// and every one is cleared by code the game runs on HeroController.instance alone. A
+        /// latch that arrives stuck therefore stays stuck, and it presents as a Hornet who walks
+        /// perfectly and cannot attack.
+        /// </summary>
+        private string AttackGates(HeroController hero)
+        {
+            var states = _cState != null ? _cState.GetValue(hero) : null;
+
+            return $"atk={Bit(_stateAttacking, states)} dashing={Bit(_stateDashing, states)} "
+                + $"relinq={Bit(_relinquished, hero)} state={Num(_heroState, hero)} "
+                + $"atkCd={Num(_attackCooldown, hero)} dashCd={Num(_dashCooldown, hero)} "
+                + $"airDashed={Bit(_airDashed, hero)}";
+        }
+
+        private static string Bit(FieldInfo field, object target)
+        {
+            if (field == null || target == null) return "?";
+            return (bool)field.GetValue(target) ? "1" : "0";
+        }
+
+        private static string Num(FieldInfo field, object target)
+        {
+            if (field == null || target == null) return "?";
+
+            var value = field.GetValue(target);
+            return value is float number ? number.ToString("0.00") : value.ToString();
         }
 
         private static int Flag(FieldInfo field, HeroController hero) =>

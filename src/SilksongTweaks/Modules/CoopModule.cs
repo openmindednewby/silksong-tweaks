@@ -97,6 +97,8 @@ namespace SilksongTweaks.Modules
         private Coroutine _sceneWatch;
         private Coroutine _padAdoptLoop;
         private int _gateReopens;
+        private int _latchClears;
+        private FieldInfo _relinquishedField;
 
         /// <summary>Player 2's own handler. Null while they are still sharing player 1's.</summary>
         private InputHandler _player2Input;
@@ -186,6 +188,10 @@ namespace SilksongTweaks.Modules
 
             if (_acceptingInputField == null)
                 return TweakStatus.Unavailable("HeroController.acceptingInput not found");
+
+            // Resolved leniently, unlike the gate above: this is a repair for a latch that may or
+            // may not be the one sticking, and a rename of it must not be able to fail a spawn.
+            _relinquishedField = AccessTools.DeclaredField(type, "controlReqlinquished");
 
             _isGameplaySceneField = AccessTools.DeclaredField(
                 type, HookTargets.HeroControllerIsGameplayScene.Member);
@@ -1101,12 +1107,47 @@ namespace SilksongTweaks.Modules
             // Once, not every frame. The first time carries the diagnosis; the rest are noise.
             if (_gateReopens > 1) return;
 
+            MirrorControlLatch(hero1, hero2);
+
             Log.LogInfo(
                 $"[Coop] player 2's input gate was shut by the game {aliveSeconds:0.00}s after "
                 + "spawn, and has been re-opened. It now mirrors player 1 for as long as player 2 "
                 + "exists: the game re-opens that gate only on HeroController.instance, which "
                 + "player 2 is not, so setting it once at spawn could never survive the first "
                 + "thing that closed it.");
+        }
+
+        /// <summary>
+        /// Clears the control latch on player 2 when player 1 does not have it set.
+        ///
+        /// controlReqlinquished is the same shape of defect as the input gate, one layer down.
+        /// CanAttackAction refuses every swing while it is true; LookForInput, which drives
+        /// movement, never looks at it -- so a stuck latch reads as a Hornet who walks perfectly
+        /// and cannot attack. It is set by RelinquishControl and by FinishedEnteringScene, and it
+        /// is cleared by code the game runs on HeroController.instance alone, which player 2 is
+        /// not. Player 2 inherits whatever player 1 happened to have at the instant of cloning
+        /// and can never shed it.
+        ///
+        /// Mirrored, not forced, for the same reason the gate is: while the game legitimately
+        /// holds control away from player 1, player 2 must be held too.
+        ///
+        /// PROVISIONAL. The probe now prints this latch alongside the other attack gates, so the
+        /// next run says whether it was ever the one stuck. If it is not, this clears a flag that
+        /// was already clear and the real culprit is named in the same log line.
+        /// </summary>
+        private void MirrorControlLatch(HeroController hero1, HeroController hero2)
+        {
+            if (_relinquishedField == null) return;
+            if ((bool)_relinquishedField.GetValue(hero1)) return;
+            if (!(bool)_relinquishedField.GetValue(hero2)) return;
+
+            _relinquishedField.SetValue(hero2, false);
+            _latchClears++;
+
+            Log.LogInfo(
+                "[Coop] player 2 had controlReqlinquished set while player 1 did not, so every "
+                + "attack was being refused by CanAttackAction while movement carried on working. "
+                + "Cleared.");
         }
 
         /// <summary>

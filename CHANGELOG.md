@@ -39,6 +39,15 @@
   Player 2 could be silenced by nine routes and revived by none. The gate is now *mirrored* from
   player 1 every frame instead of set once, so it also closes with player 1 for cutscenes, pauses
   and room transitions rather than leaving a second Hornet loose in them.
+- **Co-op: player 2 can attack.** The same asymmetry as the input gate, one layer down.
+  `controlReqlinquished` makes `CanAttackAction` refuse every swing, and `LookForInput` -- which
+  drives movement -- never consults it, so a player 2 who inherited that latch from player 1 at
+  the instant of cloning walks perfectly and cannot attack. It is set by `RelinquishControl` and
+  `FinishedEnteringScene` and cleared only by code the game runs on `HeroController.instance`,
+  which player 2 is not. It is now mirrored from player 1 alongside the input gate. The co-op
+  probe also reports every gate `CanAttackAction` and `CanDash` read -- `attacking`, `dashing`,
+  `controlReqlinquished`, `hero_state`, both cooldowns and `airDashed` -- so a stuck flag is
+  named by one run instead of guessed at across several.
 - **Co-op: quitting no longer throws.** Leaving gameplay removes player 2, but that removal is
   graced by a second so a door between two rooms cannot delete them -- and that same second was a
   second of player 2 running `FixedUpdate` through a scene whose managers had already been
